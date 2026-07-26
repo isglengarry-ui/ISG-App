@@ -4252,8 +4252,13 @@ function card(job) {
   cardEl.dataset.category = getCategoryTheme_(job.category).key;
 
   const isTerminalCard = ["Collected", "Closed", "Completed", "Cancelled"].includes(String(job.status || ""));
-  const dueMeta = isTerminalCard ? { cls: "", pill: "", pillCls: "", label: "" } : iplDueMeta_(job);
+  // Finished work awaiting pickup drops production urgency (overdue/promise
+  // risk) — the relevant signal there is how long it has sat uncollected.
+  const isAwaitingPickup = String(job.status || "") === "Ready for Collection";
+  const pickup = isAwaitingPickup ? iplPickupMeta_(job) : null;
+  const dueMeta = (isTerminalCard || isAwaitingPickup) ? { cls: "", pill: "", pillCls: "", label: "" } : iplDueMeta_(job);
   if (dueMeta.cls) cardEl.classList.add(dueMeta.cls);
+  if (pickup && pickup.cls) cardEl.classList.add(pickup.cls);
 
   cardEl.innerHTML = `
     ${iplStaffAvatar_(job)}
@@ -4267,7 +4272,17 @@ function card(job) {
   // Due pill: computed urgency (overdue / due today / due tomorrow) or neutral date.
   const dateLabel = String(job.dateLabel || "Due");
   const due = document.createElement("span");
-  if (dueMeta.pill) {
+  if (pickup) {
+    if (pickup.pill) {
+      due.className = "ipl-pill ipl-pill-today";
+      due.textContent = pickup.pill;
+    } else {
+      due.className = "ipl-pill ipl-pill-due";
+      due.textContent = pickup.days === null ? "Awaiting pickup"
+        : pickup.days === 0 ? "Awaiting pickup · ready today"
+        : `Awaiting pickup · ready ${pickup.days} day${pickup.days === 1 ? "" : "s"}`;
+    }
+  } else if (dueMeta.pill) {
     due.className = `ipl-pill ${dueMeta.pillCls}`;
     due.textContent = dueMeta.pill;
   } else {
@@ -4315,7 +4330,7 @@ function card(job) {
       t.querySelector(".job-meta").appendChild(orderBadge);
     }
   }
-  if (job.promiseRisk) {
+  if (job.promiseRisk && !isAwaitingPickup) {
     const risk = document.createElement("div");
     risk.className = "card-alert risk";
     risk.textContent = "PROMISE RISK";
@@ -4578,9 +4593,39 @@ function iplWaitLine_(job, stageKey) {
     return { icon: "⚙", text: status, cls: "ipl-wl-prod" };
   }
   if (stageKey === "coll") {
-    return { icon: "📞", text: "Awaiting pickup", cls: "ipl-wl-coll" };
+    const days = iplReadySinceDays_(job);
+    const age = days === null ? "" : days === 0 ? " · ready today" : ` · ready ${days} day${days === 1 ? "" : "s"}`;
+    return { icon: "📞", text: `Awaiting pickup${age}`, cls: "ipl-wl-coll" };
   }
   return null;
+}
+
+// Days since this job reached "Ready for Collection", derived from the
+// timestamped auto log entry written on every status change. Returns null when
+// no such entry exists (e.g. jobs that predate the activity-log release).
+function iplReadySinceDays_(job) {
+  const log = Array.isArray(job.commLog) ? job.commLog : [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const note = String(log[i] && log[i].note || "");
+    if (note.includes("Status → Ready for Collection")) {
+      const ts = Date.parse(String(log[i].ts || ""));
+      if (!Number.isFinite(ts)) return null;
+      return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+    }
+  }
+  return null;
+}
+
+// Collection-stage pickup meta: production overdue/promise-risk alarms are
+// retired once work is finished; what matters now is how long the job has been
+// sitting uncollected. Escalates to amber after 3 days.
+const IPL_PICKUP_ESCALATE_DAYS_ = 3;
+function iplPickupMeta_(job) {
+  const days = iplReadySinceDays_(job);
+  if (days !== null && days >= IPL_PICKUP_ESCALATE_DAYS_) {
+    return { days, escalate: true, pill: `AWAITING PICKUP · ${days} day${days === 1 ? "" : "s"}`, cls: "ipl-due-soon" };
+  }
+  return { days, escalate: false, pill: "", cls: "" };
 }
 
 function iplStaffAvatar_(job) {
@@ -4590,26 +4635,34 @@ function iplStaffAvatar_(job) {
   return `<span class="ipl-av ipl-av-${idx}" title="${escapeHtml(name)}">${escapeHtml(name.slice(0, 1).toUpperCase())}</span>`;
 }
 
-function iplCardBadgesHtml_(job) {
+function iplCardBadgesHtml_(job, collectionMode = false) {
   const parts = [];
-  const dueMeta = iplDueMeta_(job);
   if (state.savingJobNos.has(job.jobNo)) {
     parts.push(`<span class="ipl-pill ipl-pill-due">Updating…</span>`);
   }
-  if (dueMeta.pill) parts.push(`<span class="ipl-pill ${dueMeta.pillCls}">${escapeHtml(dueMeta.pill)}</span>`);
-  else parts.push(`<span class="ipl-pill ipl-pill-due">${escapeHtml(dueMeta.label)}</span>`);
+  if (collectionMode) {
+    // Work is finished: production urgency and promise risk no longer apply.
+    // The signal here is pickup ageing (amber once it's sat 3+ days).
+    const pickup = iplPickupMeta_(job);
+    if (pickup.pill) parts.push(`<span class="ipl-pill ipl-pill-today">${escapeHtml(pickup.pill)}</span>`);
+  } else {
+    const dueMeta = iplDueMeta_(job);
+    if (dueMeta.pill) parts.push(`<span class="ipl-pill ${dueMeta.pillCls}">${escapeHtml(dueMeta.pill)}</span>`);
+    else parts.push(`<span class="ipl-pill ipl-pill-due">${escapeHtml(dueMeta.label)}</span>`);
+    if (job.promiseRisk) parts.push(`<span class="ipl-pill ipl-pill-risk">Promise risk</span>`);
+  }
   if (shouldShowUnpaidCardBadge_(job)) parts.push(`<span class="ipl-pill ipl-pill-unpaid">UNPAID</span>`);
   if (String(job.payment || "").trim() === "Pay on Collection") parts.push(`<span class="ipl-pill ipl-pill-due">Pay on Collection</span>`);
-  if (job.promiseRisk) parts.push(`<span class="ipl-pill ipl-pill-risk">Promise risk</span>`);
   if (job.urgent) parts.push(`<span class="ipl-pill ipl-pill-risk">URGENT</span>`);
   if (getIncompleteSpecFields_(job).length) parts.push(`<span class="ipl-pill ipl-pill-specs">Specs incomplete</span>`);
   return parts.join("");
 }
 
 function iplJobCard_(job, stageKey, groupInfo) {
-  const dueMeta = iplDueMeta_(job);
+  const isColl = stageKey === "coll";
+  const edgeCls = isColl ? iplPickupMeta_(job).cls : iplDueMeta_(job).cls;
   const el = document.createElement("article");
-  el.className = `ipl-card ${dueMeta.cls}`;
+  el.className = `ipl-card ${edgeCls}`;
   const wl = iplWaitLine_(job, stageKey);
   // If this job's order has other active jobs sitting in OTHER stages, say so —
   // especially at collection, where handing over a partial order is a mistake.
@@ -4633,7 +4686,7 @@ function iplJobCard_(job, stageKey, groupInfo) {
     <div class="ipl-jobnum">${escapeHtml(job.jobNo)}${stageKey === "unmapped" ? ` · status: ${escapeHtml(job.status)}` : ""}</div>
     ${wl ? `<div class="ipl-waitline ${wl.cls}">${wl.icon} ${escapeHtml(wl.text)}</div>` : ""}
     ${linkLine}
-    <div class="ipl-badges">${iplCardBadgesHtml_(job)}</div>
+    <div class="ipl-badges">${iplCardBadgesHtml_(job, isColl)}</div>
   `;
   el.onclick = () => { state.selectedJobNo = job.jobNo; openJobPanel_(job.jobNo); };
   return el;
@@ -4641,10 +4694,18 @@ function iplJobCard_(job, stageKey, groupInfo) {
 
 // Group card: 2+ jobs of the same order sitting in the SAME stage.
 function iplGroupCard_(orderGroup, jobsInStage, stageKey, groupInfo) {
-  const worst = jobsInStage.map(iplDueMeta_).reduce((a, b) => {
-    const rank = m => (m.cls === "ipl-overdue" ? 2 : m.cls === "ipl-due-soon" ? 1 : 0);
-    return rank(b) > rank(a) ? b : a;
-  });
+  let worst;
+  if (stageKey === "coll") {
+    // Finished work: no production urgency. Escalate on the longest-sitting job.
+    const sits = jobsInStage.map(iplPickupMeta_);
+    const worstSit = sits.reduce((a, b) => ((b.days || 0) > (a.days || 0) ? b : a), sits[0] || { pill: "", cls: "" });
+    worst = { cls: worstSit.cls, pill: worstSit.pill, pillCls: "ipl-pill-today" };
+  } else {
+    worst = jobsInStage.map(iplDueMeta_).reduce((a, b) => {
+      const rank = m => (m.cls === "ipl-overdue" ? 2 : m.cls === "ipl-due-soon" ? 1 : 0);
+      return rank(b) > rank(a) ? b : a;
+    });
+  }
   const el = document.createElement("article");
   el.className = `ipl-card ipl-group ${worst.cls}`;
   const customer = jobsInStage[0].customer || "";
@@ -4742,7 +4803,10 @@ function renderInhousePipeline() {
 
   // ── Health strip ──────────────────────────────────────────────────────────
   const visible = [...byStage.wait, ...byStage.design, ...byStage.ready, ...byStage.prod, ...byStage.coll, ...byStage.unmapped];
-  const metas = visible.map(j => ({ j, m: iplDueMeta_(j) }));
+  // Overdue / due-soon tiles measure PRODUCTION lateness only — jobs already
+  // finished and awaiting pickup are excluded (their signal is pickup ageing).
+  const productionJobs = [...byStage.wait, ...byStage.design, ...byStage.ready, ...byStage.prod, ...byStage.unmapped];
+  const metas = productionJobs.map(j => ({ j, m: iplDueMeta_(j) }));
   const overdueCount = metas.filter(x => x.m.cls === "ipl-overdue").length;
   const soonCount = metas.filter(x => x.m.cls === "ipl-due-soon").length;
   const unpaidCount = visible.filter(j => shouldShowUnpaidCardBadge_(j) || ["Waiting Payment", "Waiting Payment & Artwork"].includes(String(j.status || ""))).length;
