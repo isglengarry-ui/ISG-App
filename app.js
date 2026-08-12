@@ -3852,9 +3852,13 @@ document.getElementById("cleanMode").addEventListener("change", (e) => {
   render();
 });
 
+let searchDebounceTimer_ = null;
 document.getElementById("job-search").addEventListener("input", (e) => {
   state.searchQuery = e.target.value;
-  render();
+  // Debounce: re-rendering the whole board on every keystroke makes typing
+  // laggy on slower shop PCs.
+  clearTimeout(searchDebounceTimer_);
+  searchDebounceTimer_ = setTimeout(() => render(), 180);
 });
 
 function renderTabs() {
@@ -14099,6 +14103,8 @@ async function loadLiveData(options = {}) {
     if (state.jobs.length && !state.jobs.some(j => j.jobNo === state.selectedJobNo)) {
       state.selectedJobNo = state.jobs[0].jobNo;
     }
+    // Persist for instant boot next time the app opens.
+    persistJobsSnapshot_();
     if (state.role === "owner" || state.role === "admin") {
       try {
         const actUrl = `${API.baseUrl}?action=actions&key=${encodeURIComponent(API.key)}`;
@@ -14171,7 +14177,41 @@ function showStaffPickerIfNeeded_() {
   });
 }
 
-loadLiveData().then(() => showStaffPickerIfNeeded_());
+// ── Instant boot ─────────────────────────────────────────────────────────────
+// The backend takes ~4s to answer a jobs request, which used to mean a blank
+// "Loading jobs…" screen on every open. Render the last-known jobs from the
+// local snapshot immediately, then refresh silently in the background.
+const JOBS_SNAPSHOT_KEY_ = "ISG_JOBS_SNAPSHOT_V1";
+function persistJobsSnapshot_() {
+  try {
+    localStorage.setItem(JOBS_SNAPSHOT_KEY_, JSON.stringify({ ts: Date.now(), jobs: state.jobs }));
+  } catch (_e) {
+    try { localStorage.removeItem(JOBS_SNAPSHOT_KEY_); } catch (_e2) {}
+  }
+}
+let bootedFromSnapshot_ = false;
+try {
+  const snap = JSON.parse(localStorage.getItem(JOBS_SNAPSHOT_KEY_) || "null");
+  // Use the snapshot only if it's less than 12 hours old.
+  if (snap && Array.isArray(snap.jobs) && snap.jobs.length && (Date.now() - Number(snap.ts || 0)) < 12 * 3600 * 1000) {
+    state.jobs = snap.jobs;
+    state.loading = false;
+    state.lastRefresh = new Date(Number(snap.ts));
+    bootedFromSnapshot_ = true;
+    render();
+  }
+} catch (_e) {}
+
+if (bootedFromSnapshot_) {
+  // Fresh data arrives in the background; the silent path merges it safely.
+  loadLiveData({ silent: true }).then(() => showStaffPickerIfNeeded_());
+} else {
+  loadLiveData().then(() => showStaffPickerIfNeeded_());
+}
+
+// Background refresh: 45s with a per-tab jitter so several shop PCs don't all
+// hit the backend in the same second (stacked executions caused error pages).
+const REFRESH_INTERVAL_MS_ = 45000 + Math.floor(Math.random() * 10000);
 setInterval(() => {
   if (!state.saving && state.tab !== "job_intake" && state.tab !== "job_detail" && state.tab !== "cartridge_finder" && state.tab !== "vinyl_pricing" && state.tab !== "price_list" && !(state.tab === "owner_actions" && state.actionsNewForm)) loadLiveData({ silent: true });
-}, 30000);
+}, REFRESH_INTERVAL_MS_);
