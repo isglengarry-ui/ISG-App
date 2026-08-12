@@ -3982,19 +3982,8 @@ function setupPanelHandlers_(drawer, job) {
     });
   }
 
-  // Notify button: open external link and auto-log the communication.
-  const notifyBtn = drawer.querySelector(".panel-btn-notify");
-  if (notifyBtn) {
-    notifyBtn.addEventListener("click", () => {
-      if (!state.staffName) { window.alert("Please select your name from the Staff dropdown in the header first."); return; }
-      const url = notifyBtn.dataset.notifyUrl;
-      const type = notifyBtn.dataset.notifyType === "whatsapp" ? "WhatsApp" : "Email";
-      if (url) openNotifyUrl_({ type: notifyBtn.dataset.notifyType, url });
-      const freshJob = state.jobs.find(j => j.jobNo === job.jobNo) || job;
-      addCommLogEntry_(freshJob, type, "Customer notified");
-      refreshOpenPanel_();
-    });
-  }
+  // Notify customer section: WhatsApp / Email / Copy with logging.
+  wireNotifySection_(drawer, job.jobNo);
 
   // Manual comms log entry.
   const commsLogBtn = drawer.querySelector(".comms-log-btn");
@@ -4129,12 +4118,8 @@ function buildPanelHtml_(job) {
   const urgentTag = job.urgent ? `<span class="panel-tag urgent">URGENT</span>` : "";
   const riskTag = job.promiseRisk ? `<span class="panel-tag risk">PROMISE RISK</span>` : "";
 
-  // ── Notify customer button ───────────────────────────────────────────────
-  const notify = buildCustomerNotify_(job);
-  // Use a button (not a link) so we can intercept the click and log the comm.
-  const notifyHtml = notify
-    ? `<button type="button" class="panel-btn-notify ${notify.type === "whatsapp" ? "panel-btn-whatsapp" : "panel-btn-email"}" data-notify-url="${escH(notify.url)}" data-notify-type="${escH(notify.type)}">${notify.type === "whatsapp" ? "WhatsApp Customer" : "Email Customer"}</button>`
-    : "";
+  // ── Notify customer section (both channels + copy fallback + last-notified) ──
+  const notifyHtml = notifySectionHtml_(job);
 
   // ── Gmail thread search link — only when customer has an email on file ───
   const _gmailEmail = String(job.customerEmail || "").trim();
@@ -6135,6 +6120,7 @@ function renderJobDetail() {
           <div class="kv"><label>Customer</label><div class="kv-value">${job.customer}</div></div>
           <div class="kv"><label>Customer Phone</label><input id="jd-customer-phone" value="${escapeHtml(job.customerPhone || "")}" placeholder="e.g. 0821234567" /></div>
           <div class="kv"><label>Customer Email</label><input id="jd-customer-email" value="${escapeHtml(job.customerEmail || "")}" placeholder="email@example.com" /></div>
+          ${notifySectionHtml_(job)}
           <div class="kv"><label>Order #</label>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <input id="jd-order-group" value="${escapeHtml(job.orderGroup || "")}" placeholder="Leave blank or type existing order #" style="flex:1;min-width:120px;" />
@@ -6248,6 +6234,9 @@ function renderJobDetail() {
   }
 
   // Comms log: manual entry in full detail view.
+  // Notify customer section: WhatsApp / Email / Copy with logging.
+  wireNotifySection_(panel, job.jobNo);
+
   const jdCommsLogBtn = panel.querySelector(".comms-log-btn");
   if (jdCommsLogBtn) {
     jdCommsLogBtn.addEventListener("click", () => {
@@ -13557,6 +13546,107 @@ function openNotifyUrl_(notify) {
     cleanup();
     window.open(url, "_blank", "noopener,noreferrer");
   }
+}
+
+// ── Notify Customer section (panel + Job Detail) ────────────────────────────
+// Staff-requested: a permanent way to (re)send the customer notification when
+// the one-shot prompt at status change failed or was skipped. Shows BOTH
+// channels when available, the actual message text with a Copy button (manual
+// escape hatch when every link path fails), and when the customer was last
+// notified. Every send is logged to the activity log.
+function buildNotifyMessage_(job) {
+  const status = String(job.status || "").trim();
+  if (status === "Ready for Collection") {
+    return `Hi ${job.customer}, your order (${job.jobNo}) is ready for collection at Ink Station Glengarry. Thank you!`;
+  }
+  return `Hi ${job.customer}, this is Ink Station Glengarry regarding your order (${job.jobNo}).`;
+}
+
+function lastNotifiedMeta_(job) {
+  const log = Array.isArray(job.commLog) ? job.commLog : [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const type = String(log[i] && log[i].type || "");
+    if (type === "WhatsApp" || type === "Email") {
+      const ts = Date.parse(String(log[i].ts || ""));
+      const when = Number.isFinite(ts)
+        ? new Date(ts).toLocaleString("en-ZA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+        : "";
+      return `Last notified: ${type}${when ? ` · ${when}` : ""}${log[i].staff ? ` · ${log[i].staff}` : ""}`;
+    }
+  }
+  return "";
+}
+
+function notifySectionHtml_(job) {
+  const phone = String(job.customerPhone || "").trim();
+  const email = String(job.customerEmail || "").trim();
+  if (!phone && !email) return "";
+  const msg = buildNotifyMessage_(job);
+  const last = lastNotifiedMeta_(job);
+  return `
+    <div class="notify-section" data-jobno="${escapeHtml(job.jobNo)}">
+      <div class="notify-title">Notify customer${phone ? ` <span class="notify-phone">· ${escapeHtml(phone)}</span>` : ""}</div>
+      <div class="notify-msg">${escapeHtml(msg)}</div>
+      <div class="notify-actions">
+        ${phone ? `<button type="button" class="notify-btn-wa">WhatsApp</button>` : ""}
+        ${email ? `<button type="button" class="notify-btn-email">Email</button>` : ""}
+        <button type="button" class="notify-btn-copy">Copy message</button>
+      </div>
+      ${last ? `<div class="notify-last">${escapeHtml(last)}</div>` : ""}
+    </div>`;
+}
+
+function wireNotifySection_(container, jobNo) {
+  const section = container.querySelector(".notify-section");
+  if (!section) return;
+  const getJob = () => state.jobs.find(j => j.jobNo === jobNo);
+  const requireStaff = () => {
+    if (!state.staffName) { showToast_("Select your name from the Staff dropdown in the header first", "error"); return false; }
+    return true;
+  };
+  const waBtn = section.querySelector(".notify-btn-wa");
+  if (waBtn) waBtn.onclick = () => {
+    if (!requireStaff()) return;
+    const job = getJob(); if (!job) return;
+    const phone = String(job.customerPhone || "").trim();
+    const digits = phone.replace(/\D/g, "").replace(/^0/, "27");
+    const msg = buildNotifyMessage_(job);
+    addCommLogEntry_(job, "WhatsApp", "Customer notified (manual)");
+    openNotifyUrl_({ type: "whatsapp", url: `https://wa.me/${digits}?text=${encodeURIComponent(msg)}` });
+    refreshOpenPanel_();
+  };
+  const emailBtn = section.querySelector(".notify-btn-email");
+  if (emailBtn) emailBtn.onclick = () => {
+    if (!requireStaff()) return;
+    const job = getJob(); if (!job) return;
+    const email = String(job.customerEmail || "").trim();
+    const subject = encodeURIComponent(`Your order ${job.jobNo} — Ink Station Glengarry`);
+    const body = encodeURIComponent(buildNotifyMessage_(job));
+    addCommLogEntry_(job, "Email", "Customer notified (manual)");
+    openNotifyUrl_({ type: "email", url: `https://mail.google.com/mail/?authuser=isglengarry@gmail.com&view=cm&fs=1&to=${encodeURIComponent(email)}&su=${subject}&body=${body}` });
+    refreshOpenPanel_();
+  };
+  const copyBtn = section.querySelector(".notify-btn-copy");
+  if (copyBtn) copyBtn.onclick = async () => {
+    const job = getJob(); if (!job) return;
+    const msg = buildNotifyMessage_(job);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(msg);
+      copied = true;
+    } catch (_e) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = msg;
+        ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch (_e2) {}
+    }
+    showToast_(copied ? "Message copied — paste it into WhatsApp or an email" : "Could not copy — select the message text manually", copied ? "info" : "error");
+  };
 }
 
 function buildCustomerNotify_(job) {
