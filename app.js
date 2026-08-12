@@ -6287,8 +6287,15 @@ function renderJobDetail() {
   const artworkCurrentEl = panel.querySelector("#jd-artwork-current");
   const artworkFileEl = panel.querySelector("#jd-artwork-file");
   const artworkMsgEl = panel.querySelector("#jd-artwork-msg");
+  // The hidden link field is frozen at render time. Save Changes must only
+  // touch the artwork link if the user explicitly changed it in THIS session —
+  // otherwise a stale (often empty) value silently wipes a link that was added
+  // after this screen rendered (background intake upload, another PC, etc.).
+  let jdArtworkDirty = false;
   panel.querySelector("#jd-artwork-remove").onclick = () => {
+    if (!window.confirm("Remove the artwork link from this job?")) return;
     artworkValueEl.value = "";
+    jdArtworkDirty = true;
     artworkCurrentEl.innerHTML = renderArtworkCurrentHtml_("");
     artworkMsgEl.textContent = "Artwork removed. Click Save Changes.";
   };
@@ -6302,6 +6309,7 @@ function renderJobDetail() {
       artworkMsgEl.textContent = "Uploading...";
       const url = await uploadArtworkFile_(file, job.customer || "");
       artworkValueEl.value = url || "";
+      jdArtworkDirty = true;
       if (!artworkValueEl.value) {
         artworkMsgEl.textContent = "Upload failed: no link returned.";
         return;
@@ -6348,13 +6356,18 @@ function renderJobDetail() {
       promisedDueDate: panel.querySelector("#jd-promised").value || "",
       customerApproved: panel.querySelector("#jd-approved").checked,
       notes: panel.querySelector("#jd-notes").value || "",
-      artworkLink: artworkValueEl ? artworkValueEl.value : "",
-      "Artwork Upload Link": artworkValueEl ? artworkValueEl.value : "",
-      "Artwork Link": artworkValueEl ? artworkValueEl.value : "",
+      // Artwork link is only included when explicitly changed in this session
+      // (see jdArtworkDirty) — added below.
       ...(jobValueEl ? { "Job Value (R)": parseFloat(jobValueEl.value) || 0, value: parseFloat(jobValueEl.value) || 0 } : {}),
       ...(phoneDetailEl ? { customerPhone: phoneDetailEl.value.trim(), "Customer Phone": phoneDetailEl.value.trim() } : {}),
       ...(emailDetailEl ? { customerEmail: emailDetailEl.value.trim(), "Customer Email": emailDetailEl.value.trim() } : {}),
     };
+    if (jdArtworkDirty && artworkValueEl) {
+      updates.artworkLink = artworkValueEl.value;
+      updates["Artwork Upload Link"] = artworkValueEl.value;
+      updates["Artwork Link"] = artworkValueEl.value;
+      if (!artworkValueEl.value) updates.clearArtworkLink = true; // explicit removal marker for the backend guard
+    }
     const orderGroupEl = panel.querySelector("#jd-order-group");
     if (orderGroupEl) { updates.orderGroup = orderGroupEl.value.trim(); updates["Order #"] = orderGroupEl.value.trim(); }
     const hardProofApprovalEl = panel.querySelector("#jd-hard-proof-approved");
@@ -6398,7 +6411,7 @@ function renderJobDetail() {
       return;
     }
     const finalStatus = String(updates.systemStatus || job.status || "");
-    const finalArtworkLink = String(updates.artworkLink || job.artworkLink || "").trim();
+    const finalArtworkLink = String(("artworkLink" in updates) ? updates.artworkLink : (job.artworkLink || "")).trim();
     const isProdCategory = (job.category === "In-house" || job.category === "Outsourced");
     const artworkMissingAllowedStatuses = new Set([
       "Waiting Artwork",
