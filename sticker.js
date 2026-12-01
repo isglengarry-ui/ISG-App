@@ -50,7 +50,17 @@
     set(k, v) { try { v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); } catch (_e) { /* ignore */ } },
   };
   const me = () => String((state && state.staffName) || "").trim();
-  const adminPin = () => ss.get(ADMIN_KEY);
+  const ADMIN_IDLE_MS = 20 * 60 * 1000;
+  const adminPin = () => {
+    const raw = ss.get(ADMIN_KEY);
+    if (!raw) return "";
+    const i = raw.lastIndexOf("|");
+    const pin = i > 0 ? raw.slice(0, i) : raw, ts = i > 0 ? Number(raw.slice(i + 1)) : 0;
+    if (!ts || Date.now() - ts > ADMIN_IDLE_MS) { ss.set(ADMIN_KEY, ""); return ""; }
+    return pin;
+  };
+  const setAdminPin = pin => ss.set(ADMIN_KEY, pin ? pin + "|" + Date.now() : "");
+  const touchAdmin = () => { const p = adminPin(); if (p) setAdminPin(p); };
   const myPin = () => (me() ? ss.get(PIN_KEY(me())) : "");
   const isAdmin = () => !!adminPin();
   const isOwnerRole = () => state && (state.role === "owner" || state.role === "admin");
@@ -59,6 +69,7 @@
   const authBody = () => (isAdmin() ? { adminPin: adminPin(), who: me() || SHOP } : { who: me(), pin: myPin() });
 
   async function api(action, body) {
+    if (body && body.adminPin) touchAdmin();
     const payload = Object.assign({ action: action, key: API.key }, body || {});
     let res;
     try {
@@ -68,7 +79,7 @@
       res = { ok: false, error: "Could not reach the server — check the internet and try again." };
     }
     if (res && res.authFailed) {
-      if (body && body.adminPin) ss.set(ADMIN_KEY, "");
+      if (body && body.adminPin) setAdminPin("");
       else if (me()) ss.set(PIN_KEY(me()), "");
     }
     return res || { ok: false, error: "No response" };
@@ -96,6 +107,7 @@
     if (!app) return;
     if (state.loading) app.innerHTML = "";
     if (!root) { root = document.createElement("div"); root.className = "stk-root"; draw(); }
+    else if (S.drawnFor !== who_()) draw(); // who's signed in changed since last draw (role/name/admin) → redraw
     app.appendChild(root);
   };
 
@@ -117,8 +129,10 @@
   function setMsg(m, t) { S.msg = m || ""; S.msgType = t || "info"; }
 
   // ---------------------------------------------------------------- drawing
+  function who_() { return [isAdmin() ? "A" : "", me(), myPin() ? "P" : "", state.role].join("|"); }
   function draw() {
     if (!root) return;
+    S.drawnFor = who_();
     const scrollY = window.scrollY;
     const focusId = document.activeElement && root.contains(document.activeElement) ? document.activeElement.id : "";
     root.innerHTML = view();
@@ -366,14 +380,14 @@
     on("#stk-retry", "click", () => loadSettings().then(draw));
     on("#stk-admin-in", "click", () => { S.showAdminLogin = true; draw(); const el = root.querySelector("#stk-admin-pin"); if (el) el.focus(); });
     on("#stk-admin-cancel", "click", () => { S.showAdminLogin = false; draw(); });
-    on("#stk-admin-out", "click", () => { ss.set(ADMIN_KEY, ""); S.editId = ""; setMsg("Admin signed out.", "info"); if (!myPin()) { S.accounts = []; S.accountsLoaded = false; } draw(); });
+    on("#stk-admin-out", "click", () => { setAdminPin(""); S.editId = ""; setMsg("Admin signed out.", "info"); if (!myPin()) { S.accounts = []; S.accountsLoaded = false; } draw(); });
     on("#stk-staff-out", "click", () => { ss.set(PIN_KEY(me()), ""); S.accounts = []; S.accountsLoaded = false; setMsg("Locked.", "info"); draw(); });
 
     const adminGo = () => run(async () => {
       const pin = val("#stk-admin-pin");
       const res = await api("stickerAuth", { adminPin: pin });
       if (!res.ok) { setMsg(res.error, "error"); return; }
-      ss.set(ADMIN_KEY, pin); S.showAdminLogin = false; setMsg("Admin signed in.", "ok");
+      setAdminPin(pin); S.showAdminLogin = false; setMsg("Admin signed in.", "ok");
       await loadAccounts();
     });
     on("#stk-admin-go", "click", adminGo);
@@ -395,7 +409,7 @@
       if (a !== b) { setMsg("The two PINs don't match.", "error"); return; }
       const res = await api("stickerSetPin", { target: "__ADMIN__", newPin: a });
       if (!res.ok) { setMsg(res.error, "error"); return; }
-      ss.set(ADMIN_KEY, a); setMsg("Admin PIN saved. You're signed in as admin.", "ok");
+      setAdminPin(a); setMsg("Admin PIN saved. You're signed in as admin.", "ok");
       await loadSettings(); await loadAccounts();
     }));
 
@@ -453,7 +467,7 @@
       if (!/^\d{4,8}$/.test(pin)) { setMsg("PIN must be 4 to 8 digits.", "error"); return; }
       const res = await api("stickerSetPin", { target: target, newPin: pin, adminPin: adminPin() });
       if (!res.ok) { setMsg(res.error, "error"); return; }
-      if (target === "__ADMIN__") ss.set(ADMIN_KEY, pin);
+      if (target === "__ADMIN__") setAdminPin(pin);
       setMsg(`PIN set for ${target === "__ADMIN__" ? "admin" : target}. Tell them privately.`, "ok");
       await loadSettings();
     }));
@@ -476,8 +490,13 @@
   }
 
   // Lock the staff PIN when the header staff name changes.
+  const signOutAdmin = why => { if (adminPin()) { setAdminPin(""); S.editId = ""; S.accounts = []; S.accountsLoaded = false; setMsg(why, "info"); } };
   const nameSel = document.getElementById("staff-name");
-  if (nameSel) nameSel.addEventListener("change", () => { S.accounts = []; S.accountsLoaded = false; S.msg = ""; if (state.tab === TAB_ID) draw(); });
+  if (nameSel) nameSel.addEventListener("change", () => { signOutAdmin("Admin signed out because the staff name changed."); S.accounts = []; S.accountsLoaded = false; S.msg = ""; if (state.tab === TAB_ID) draw(); });
+  const roleSel = document.getElementById("role");
+  if (roleSel) roleSel.addEventListener("change", () => { if (roleSel.value === "staff") signOutAdmin("Admin signed out (switched to Staff)."); setTimeout(() => { if (state.tab === TAB_ID) draw(); }, 0); });
+  // Admin also signs out after 20 minutes without admin activity.
+  setInterval(() => { if (ss.get(ADMIN_KEY) && !adminPin()) { setMsg("Admin signed out after 20 minutes of inactivity.", "info"); S.editId = ""; if (state.tab === TAB_ID) draw(); } }, 60000);
 
   // ---------------------------------------------------------------- styles
   const css = document.createElement("style");
