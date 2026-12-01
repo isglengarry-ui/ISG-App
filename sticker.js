@@ -37,7 +37,7 @@
     settings: null, settingsError: "",
     accounts: [], accountsLoaded: false, loading: false,
     query: "", statusFilter: "ALL", ownerFilter: "ALL",
-    showAdd: false, editId: "", confirmDeleteId: "",
+    showAdd: false, editId: "", confirmDeleteId: "", openDesigns: "", confirmDesignDel: "",
     adminOpen: false, importRows: null, importResult: null,
     msg: "", msgType: "info", busy: false,
   };
@@ -219,7 +219,7 @@
       ${S.loading && !S.accountsLoaded ? `<p>Loading accounts…</p>` : `
       <div class="stk-count">${rows.length} of ${S.accounts.length} account${S.accounts.length === 1 ? "" : "s"}</div>
       <div class="stk-table-wrap"><table class="stk-table">
-        <thead><tr><th>Customer</th><th>Phone</th><th>Owner</th><th>Status</th><th>Last order</th><th>Artwork</th><th>Notes</th>${isAdmin() ? "<th></th>" : ""}</tr></thead>
+        <thead><tr><th>Customer</th><th>Phone</th><th>Owner</th><th>Status</th><th>Last order</th><th>Designs</th><th>Notes</th>${isAdmin() ? "<th></th>" : ""}</tr></thead>
         <tbody>${rows.length ? rows.map(rowHtml).join("") : `<tr><td colspan="8" class="stk-empty">${S.query ? "No match — if this is a new sticker customer, add them." : "No sticker accounts yet."}</td></tr>`}</tbody>
       </table></div>`}
     </section>`;
@@ -232,12 +232,28 @@
       <td><span class="stk-owner${a.owner === SHOP ? " stk-owner-shop" : ""}">${esc(a.owner || SHOP)}</span></td>
       <td><span class="stk-pill ${a.status === "Active" ? "stk-pill-active" : "stk-pill-lapsed"}">${esc(a.status)}</span></td>
       <td>${esc(a.lastOrder || "—")}<div class="stk-sub">since ${esc(a.registered || "?")}</div></td>
-      <td class="stk-wrap">${esc(a.artwork || "")}</td>
+      <td class="stk-wrap"><button class="stk-designs-toggle stk-btn-link" data-id="${esc(a.id)}">${(a.designs || []).length} design${(a.designs || []).length === 1 ? "" : "s"} ${S.openDesigns === a.id ? "▲" : "▼"}</button>
+        <div class="stk-sub">${esc((a.designs || []).slice(0, 3).map(d => d.name).join(", "))}${(a.designs || []).length > 3 ? "…" : ""}</div></td>
       <td class="stk-wrap">${esc(a.notes || "")}</td>
       ${isAdmin() ? `<td class="stk-nowrap">${del
         ? `<button class="stk-del-yes stk-btn-danger" data-id="${esc(a.id)}">Yes, delete</button> <button class="stk-del-no stk-btn-light">Keep</button>`
         : `<button class="stk-edit stk-btn-light" data-id="${esc(a.id)}">Edit</button> <button class="stk-del stk-btn-light" data-id="${esc(a.id)}">Delete</button>`}</td>` : ""}
-    </tr>`;
+    </tr>${S.openDesigns === a.id ? designsRow(a) : ""}`;
+  }
+  function designsRow(a) {
+    const ds = a.designs || [];
+    return `<tr class="stk-designs-row"><td colspan="${isAdmin() ? 8 : 7}">
+      <div class="stk-designs">
+        <div class="stk-sub" style="margin-bottom:6px">Saved designs = <strong>Reorders</strong>. A design we have never printed for this customer = <strong>New</strong>.${a.artwork ? " Old artwork note: " + esc(a.artwork) : ""}</div>
+        ${ds.length ? `<table class="stk-table stk-mini"><thead><tr><th>Design</th><th>Artwork file / link</th><th>Added</th>${isAdmin() ? "<th></th>" : ""}</tr></thead><tbody>
+          ${ds.map(d => `<tr><td class="stk-strong">${esc(d.name)}</td><td class="stk-wrap">${/^https?:\/\//.test(d.artwork) ? `<a href="${esc(d.artwork)}" target="_blank" rel="noopener">${esc(d.artwork)}</a>` : esc(d.artwork || "—")}</td>
+            <td>${esc(d.created)}<div class="stk-sub">${esc(d.createdBy)}</div></td>
+            ${isAdmin() ? `<td class="stk-nowrap">${S.confirmDesignDel === d.id ? `<button class="stk-ddel-yes stk-btn-danger" data-id="${esc(d.id)}">Yes, remove</button> <button class="stk-ddel-no stk-btn-light">Keep</button>` : `<button class="stk-dren stk-btn-light" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-art="${esc(d.artwork)}">Edit</button> <button class="stk-ddel stk-btn-light" data-id="${esc(d.id)}">Remove</button>`}</td>` : ""}</tr>`).join("")}
+        </tbody></table>` : `<div class="stk-sub">No saved designs yet.</div>`}
+        <div class="stk-row"><input id="stk-d-name" placeholder="New design name (e.g. Round logo 50mm)" autocomplete="off" style="min-width:220px">
+          <input id="stk-d-art" placeholder="Artwork file / folder / link" autocomplete="off" style="min-width:240px;flex:1">
+          <button id="stk-d-add" class="btn-primary" data-id="${esc(a.id)}">Add design</button></div>
+      </div></td></tr>`;
   }
   function addForm() {
     const ownerNote = isAdmin()
@@ -249,7 +265,8 @@
         <label>Company<input id="stk-new-company" autocomplete="off"></label>
         <label>Phone<input id="stk-new-phone" inputmode="tel" autocomplete="off" placeholder="e.g. 082 123 4567"></label>
         <label>Email<input id="stk-new-email" type="email" autocomplete="off"></label>
-        <label>Artwork file / folder<input id="stk-new-artwork" autocomplete="off" placeholder="e.g. Customer Artwork/Builders Co"></label>
+        <label>First design (optional)<input id="stk-new-design" autocomplete="off" placeholder="e.g. Round logo 50mm"></label>
+        <label>Its artwork file / folder<input id="stk-new-artwork" autocomplete="off" placeholder="e.g. Customer Artwork/Builders Co/logo.pdf"></label>
         <label>Notes<input id="stk-new-notes" autocomplete="off"></label>
         ${ownerNote}
       </div>
@@ -269,7 +286,7 @@
         <label>Owner<select id="stk-e-owner">${ownerOptions().map(o => `<option${o === a.owner ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></label>
         <label>Date registered<input id="stk-e-registered" type="date" value="${esc(a.registered)}"></label>
         <label>Last order date<input id="stk-e-lastorder" type="date" value="${esc(a.lastOrder)}"></label>
-        <label>Artwork file / folder<input id="stk-e-artwork" value="${esc(a.artwork)}"></label>
+        <label>Old artwork note<input id="stk-e-artwork" value="${esc(a.artwork)}" placeholder="(designs are listed under the account)"></label>
         <label style="grid-column:1/-1">Notes<input id="stk-e-notes" value="${esc(a.notes)}"></label>
       </div>
       ${a.history ? `<details class="stk-history"><summary>Owner history</summary><pre>${esc(a.history)}</pre></details>` : ""}
@@ -295,8 +312,9 @@
       </details>
       <details${S.adminOpen === "import" ? " open" : ""} data-sec="import"><summary>Launch import — add existing sticker customers</summary>
         <p class="stk-sub">Copy rows from Excel / Google Sheets and paste below. Columns in this order:<br>
-        <strong>Name · Company · Phone · Email · Owner · Last order date · Artwork · Notes</strong><br>
-        Owner must be ${staffList().map(esc).join(", ")} or Shop (blank = Shop). Dates like 2026-08-15 or 15/08/2026. A header row is ignored.</p>
+        <strong>Name · Company · Phone · Email · Owner · Last order date · Designs · Notes</strong><br>
+        Designs: the customer's existing sticker designs, separated with a semicolon (e.g. <em>Round logo; Box label</em>) — these become their Reorders.<br>
+        Owner: leave blank for customers who ordered before the scheme (they are <strong>Shop</strong> customers), or ${staffList().map(esc).join(", ")}. Dates like 2026-08-15 or 15/08/2026. A header row is ignored.</p>
         <div class="stk-row"><button id="stk-template" class="stk-btn-light">Download template (CSV)</button></div>
         <textarea id="stk-import-text" rows="6" style="width:100%" placeholder="Paste rows here…"></textarea>
         <div class="stk-row"><button id="stk-import-preview" class="stk-btn-light">Check rows</button>
@@ -310,8 +328,8 @@
     </section>`;
   }
   function importPreview(imp) {
-    return `<div class="stk-table-wrap"><table class="stk-table"><thead><tr><th>#</th><th>Name</th><th>Company</th><th>Phone</th><th>Owner</th><th>Last order</th><th>Check</th></tr></thead><tbody>
-      ${imp.all.map(r => `<tr class="${r.problem ? "stk-bad" : ""}"><td>${r.n}</td><td>${esc(r.name)}</td><td>${esc(r.company)}</td><td>${esc(r.phone)}</td><td>${esc(r.owner)}</td><td>${esc(r.lastOrder)}</td><td>${r.problem ? "⚠ " + esc(r.problem) : "OK"}</td></tr>`).join("")}
+    return `<div class="stk-table-wrap"><table class="stk-table"><thead><tr><th>#</th><th>Name</th><th>Company</th><th>Phone</th><th>Owner</th><th>Last order</th><th>Designs</th><th>Check</th></tr></thead><tbody>
+      ${imp.all.map(r => `<tr class="${r.problem ? "stk-bad" : ""}"><td>${r.n}</td><td>${esc(r.name)}</td><td>${esc(r.company)}</td><td>${esc(r.phone)}</td><td>${esc(r.owner)}</td><td>${esc(r.lastOrder)}</td><td>${esc(r.designs)}</td><td>${r.problem ? "⚠ " + esc(r.problem) : "OK"}</td></tr>`).join("")}
     </tbody></table></div>`;
   }
 
@@ -350,7 +368,7 @@
       const ownerRaw = c[4] || "";
       const owner = ownerRaw ? (ownerOptions()[owners.indexOf(ownerRaw.toLowerCase())] || ownerRaw) : SHOP;
       const r = { n: all.length + 1, name: c[0] || "", company: c[1] || "", phone: c[2] || "", email: c[3] || "", owner: owner,
-        lastOrder: parseDate(c[5]), artwork: c[6] || "", notes: c[7] || "" };
+        lastOrder: parseDate(c[5]), designs: c[6] || "", notes: c[7] || "" };
       const digits = r.phone.replace(/\D/g, "").replace(/^27(?=\d{9}$)/, "0");
       if (!r.name) r.problem = "Name missing";
       else if (owners.indexOf(r.owner.toLowerCase()) === -1) r.problem = "Owner must be " + ownerOptions().join(" / ");
@@ -421,7 +439,8 @@
     on("#stk-refresh", "click", () => { setMsg("", "info"); loadSettings().then(loadAccounts); });
     on("#stk-new-save", "click", () => run(async () => {
       const account = { name: val("#stk-new-name"), company: val("#stk-new-company"), phone: val("#stk-new-phone"),
-        email: val("#stk-new-email"), artwork: val("#stk-new-artwork"), notes: val("#stk-new-notes") };
+        email: val("#stk-new-email"), notes: val("#stk-new-notes") };
+      if (val("#stk-new-design")) account.designs = [{ name: val("#stk-new-design"), artwork: val("#stk-new-artwork") }];
       if (isAdmin()) account.owner = val("#stk-new-owner");
       if (!account.name) { setMsg("Customer name is required.", "error"); return; }
       const res = await api("stickerCreateAccount", Object.assign({ account: account }, authBody()));
@@ -429,6 +448,31 @@
       setMsg(`Saved ${account.company || account.name} — owner ${res.data.owner}.`, "ok");
       S.showAdd = false; toast("Sticker account saved", "success");
       await loadAccounts();
+    }));
+    root.querySelectorAll(".stk-designs-toggle").forEach(b => b.addEventListener("click", () => { S.openDesigns = S.openDesigns === b.dataset.id ? "" : b.dataset.id; S.confirmDesignDel = ""; draw(); }));
+    on("#stk-d-add", "click", e => run(async () => {
+      const name = val("#stk-d-name"), artwork = val("#stk-d-art");
+      if (!name) { setMsg("Give the design a name.", "error"); return; }
+      const res = await api("stickerAddDesign", Object.assign({ accountId: e.target.dataset.id, design: { name: name, artwork: artwork } }, authBody()));
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg("Design saved — next time it's a Reorder.", "ok"); await loadAccounts();
+    }));
+    root.querySelectorAll(".stk-ddel").forEach(b => b.addEventListener("click", () => { S.confirmDesignDel = b.dataset.id; draw(); }));
+    root.querySelectorAll(".stk-ddel-no").forEach(b => b.addEventListener("click", () => { S.confirmDesignDel = ""; draw(); }));
+    root.querySelectorAll(".stk-ddel-yes").forEach(b => b.addEventListener("click", () => run(async () => {
+      const res = await api("stickerUpdateDesign", Object.assign({ designId: b.dataset.id, updates: { Deleted: "Yes" } }, authBody()));
+      S.confirmDesignDel = "";
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg("Design removed.", "ok"); await loadAccounts();
+    })));
+    root.querySelectorAll(".stk-dren").forEach(b => b.addEventListener("click", () => {
+      const cell = b.closest("tr");
+      cell.innerHTML = `<td><input class="stk-dren-name" value="${esc(b.dataset.name)}"></td><td><input class="stk-dren-art" value="${esc(b.dataset.art)}" style="width:100%"></td><td colspan="2"><button class="stk-dren-save btn-primary">Save</button></td>`;
+      cell.querySelector(".stk-dren-save").addEventListener("click", () => run(async () => {
+        const res = await api("stickerUpdateDesign", Object.assign({ designId: b.dataset.id, updates: { name: cell.querySelector(".stk-dren-name").value, artwork: cell.querySelector(".stk-dren-art").value } }, authBody()));
+        if (!res.ok) { setMsg(res.error, "error"); return; }
+        setMsg("Design updated.", "ok"); await loadAccounts();
+      }));
     }));
     root.querySelectorAll(".stk-edit").forEach(b => b.addEventListener("click", () => { S.editId = b.dataset.id; draw(); }));
     root.querySelectorAll(".stk-del").forEach(b => b.addEventListener("click", () => { S.confirmDeleteId = b.dataset.id; draw(); }));
@@ -472,20 +516,20 @@
       await loadSettings();
     }));
     on("#stk-template", "click", () => downloadCsv("sticker-accounts-template.csv", [
-      ["Name", "Company", "Phone", "Email", "Owner", "Last order date", "Artwork", "Notes"],
-      ["Jane Smith", "Smith Bakery", "082 123 4567", "jane@example.com", staffList()[0] || "Shop", "2026-09-15", "Customer Artwork/Smith Bakery", "Round 50mm labels"],
+      ["Name", "Company", "Phone", "Email", "Owner", "Last order date", "Designs", "Notes"],
+      ["Jane Smith", "Smith Bakery", "082 123 4567", "jane@example.com", "", "2026-09-15", "Round logo 50mm; Box label", "Existing customer = Shop"],
     ]));
     on("#stk-import-preview", "click", () => { S.importRows = parseImport(root.querySelector("#stk-import-text").value); S.importResult = null; S.adminOpen = "import"; S.importText = root.querySelector("#stk-import-text").value; draw(); const t = root.querySelector("#stk-import-text"); if (t) t.value = S.importText; });
     on("#stk-import-go", "click", () => run(async () => {
-      const rows = S.importRows.valid.map(r => ({ name: r.name, company: r.company, phone: r.phone, email: r.email, owner: r.owner, lastOrder: r.lastOrder, artwork: r.artwork, notes: r.notes }));
+      const rows = S.importRows.valid.map(r => ({ name: r.name, company: r.company, phone: r.phone, email: r.email, owner: r.owner, lastOrder: r.lastOrder, designs: r.designs, notes: r.notes }));
       const res = await api("stickerImportAccounts", Object.assign({ rows: rows }, authBody()));
       if (!res.ok) { setMsg(res.error, "error"); return; }
       S.importResult = res.data; S.importRows = null; S.importText = "";
       await loadAccounts();
     }));
     on("#stk-export", "click", () => downloadCsv(`sticker-accounts-${new Date().toISOString().slice(0, 10)}.csv`,
-      [["Account ID", "Customer", "Company", "Phone", "Email", "Owner", "Status", "Registered", "Last order", "Artwork", "Notes"]]
-        .concat(S.accounts.map(a => [a.id, a.name, a.company, a.phone, a.email, a.owner, a.status, a.registered, a.lastOrder, a.artwork, a.notes]))));
+      [["Account ID", "Customer", "Company", "Phone", "Email", "Owner", "Status", "Registered", "Last order", "Designs", "Notes"]]
+        .concat(S.accounts.map(a => [a.id, a.name, a.company, a.phone, a.email, a.owner, a.status, a.registered, a.lastOrder, (a.designs || []).map(d => d.name + (d.artwork ? " [" + d.artwork + "]" : "")).join("; "), a.notes]))));
     const t = root.querySelector("#stk-import-text"); if (t && S.importText) t.value = S.importText;
   }
 
@@ -528,6 +572,10 @@
   .stk-root summary{cursor:pointer;font-weight:650}
   .stk-root .stk-btn-light{background:var(--surface);border:1px solid var(--line);color:var(--text)}
   .stk-root .stk-btn-danger{background:#c62828;color:#fff;border:0}
+  .stk-root .stk-btn-link{background:none;border:0;padding:0;color:var(--primary);font-weight:650;cursor:pointer}
+  .stk-root .stk-designs-row>td{background:var(--surface-soft)}
+  .stk-root .stk-designs{padding:6px 4px}
+  .stk-root .stk-mini th,.stk-root .stk-mini td{padding:4px 6px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
   document.head.appendChild(css);
