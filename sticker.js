@@ -550,7 +550,7 @@
   const I = { accountId: "", website: false, q: "", picked: {}, extra: [], decision: null, msg: "", newAcc: null, busy: false, pending: null };
   const enabledYes = () => S.settings && String(S.settings.enabled).toLowerCase() === "yes";
   const money = n => "R" + Number(n || 0).toFixed(2);
-  const intakeReset = () => { I.accountId = ""; I.website = false; I.q = ""; I.picked = {}; I.extra = []; I.decision = null; I.msg = ""; I.newAcc = null; };
+  const intakeReset = () => { I.accountId = ""; I.website = false; I.q = ""; I.searched = null; I.results = []; I.picked = {}; I.extra = []; I.decision = null; I.msg = ""; I.newAcc = null; };
 
   function vinylHost() {
     const h = document.getElementById("ji-vinyl-extras");
@@ -558,14 +558,32 @@
   }
   function intakeVal(id) { const el = document.getElementById(id); return el ? String(el.value || "").trim() : ""; }
   function selAccount() { return S.accounts.find(a => a.id === I.accountId) || null; }
-  function suggestions() {
-    const q = (I.q || intakeVal("ji-customer")).toLowerCase(), ph = intakeVal("ji-phone").replace(/\D/g, ""), em = intakeVal("ji-email").toLowerCase();
-    if (!q && !ph && !em) return [];
+  // Search sticker accounts. Every word must match (name, company, email, phone, notes); phone matches on digits.
+  function searchAccounts(q) {
+    const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
     return S.accounts.filter(a => {
-      const hay = [a.name, a.company, a.email].join(" ").toLowerCase();
-      return (q && hay.indexOf(q) !== -1) || (ph && ph.length >= 6 && String(a.phone || "").replace(/\D/g, "").indexOf(ph.slice(-9)) !== -1) || (em && String(a.email || "").toLowerCase() === em);
-    }).slice(0, 6);
+      const hay = [a.id, a.name, a.company, a.email, a.notes].join(" ").toLowerCase();
+      const ph = String(a.phone || "").replace(/\D/g, "");
+      return words.every(w => {
+        const d = w.replace(/\D/g, "");
+        if (d.length >= 6 && d.length === w.replace(/[\s()+-]/g, "").length) return ph && (ph.indexOf(d.slice(-9)) !== -1 || d.indexOf(ph.slice(-9)) !== -1);
+        return hay.indexOf(w) !== -1;
+      });
+    }).sort((x, y) => String(x.company || x.name).localeCompare(String(y.company || y.name)));
   }
+  function runSearch(q) {
+    q = String(q || "").trim();
+    let used = q, res = q ? searchAccounts(q) : [];
+    if (!q) { // nothing typed → try the customer details above (phone, email, then name)
+      const tries = [intakeVal("ji-phone"), intakeVal("ji-email"), intakeVal("ji-customer")].filter(Boolean);
+      for (let i = 0; i < tries.length && !res.length; i++) { used = tries[i]; res = searchAccounts(tries[i]); }
+      if (!tries.length) used = "";
+    }
+    I.q = q; I.searched = used; I.results = res; I.msg = "";
+    drawIntake();
+  }
+
   // Which lines the order will produce, worked out the same way the server does.
   function plannedLines() {
     const d = I.decision; if (!d) return [];
@@ -622,11 +640,29 @@
         <div class="stk-row"><input id="stk-i-company" placeholder="Company (optional)" value="${esc(I.newAcc.company || "")}"></div></div>
         <button type="button" class="stk-btn-link" id="stk-i-change">Change</button></div>`;
     } else {
-      const sug = suggestions();
-      h += `<div class="stk-row"><input id="stk-i-q" placeholder="Search sticker accounts (name, company, phone)" value="${esc(I.q)}" style="flex:1;min-width:220px"></div>
-        <div class="stk-i-sug">${sug.map(a => `<button type="button" class="stk-i-pick" data-id="${esc(a.id)}"><strong>${esc(a.company || a.name)}</strong> ${a.company ? esc(a.name) + " · " : ""}${esc(a.phone || "")} · owner ${esc(a.owner || SHOP)}${a.status === "Lapsed" ? " · lapsed" : ""}</button>`).join("") ||
-          `<span class="stk-sub">${(I.q || intakeVal("ji-customer")) ? "No matching sticker account." : "Type to search, or it uses the customer name above."}</span>`}</div>
-        <button type="button" class="btn-light stk-btn-light" id="stk-i-new">+ New sticker customer (not in the list)</button>`;
+      const custName = intakeVal("ji-customer");
+      h += `<div class="stk-i-search">
+        <div class="stk-i-search-row"><input id="stk-i-q" placeholder="Name, company or phone number" value="${esc(I.q)}" autocomplete="off">
+        <button type="button" class="btn-primary stk-i-go" id="stk-i-go">🔍 Search</button></div>
+        <div class="stk-sub">Leave it empty and press Search to look up the customer details typed above. ${S.accounts.length} sticker account${S.accounts.length === 1 ? "" : "s"} on file.</div></div>`;
+      if (I.searched === null) {
+        h += `<div class="stk-i-hint">Search first to see if this customer already has a sticker account.</div>`;
+      } else if (!I.searched) {
+        h += `<div class="stk-i-none"><strong>Nothing to search for.</strong> Type a name, company or phone number, or fill in the customer details above.</div>`;
+      } else if (I.results.length) {
+        h += `<div class="stk-i-found">${I.results.length} account${I.results.length === 1 ? "" : "s"} found for “${esc(I.searched)}” — pick the right one:</div>
+          <div class="stk-i-results">${I.results.slice(0, 8).map(a => `<div class="stk-i-res">
+            <div><div class="stk-i-res-name">${esc(a.company || a.name)}</div>
+            <div class="stk-sub">${a.company ? esc(a.name) + " · " : ""}${esc(a.phone || "no phone")}${a.email ? " · " + esc(a.email) : ""}</div>
+            <div class="stk-i-res-meta">Owner <strong>${esc(a.owner || SHOP)}</strong> · <span class="stk-pill stk-pill-${a.status === "Lapsed" ? "lapsed" : "active"}">${esc(a.status)}</span> · ${(a.designs || []).length} saved design${(a.designs || []).length === 1 ? "" : "s"} · last order ${esc(a.lastOrder || "—")}</div></div>
+            <button type="button" class="btn-primary stk-i-pick" data-id="${esc(a.id)}">Select</button></div>`).join("")}
+          ${I.results.length > 8 ? `<div class="stk-sub">Showing 8 of ${I.results.length} — type more to narrow it down.</div>` : ""}</div>
+          <div class="stk-sub" style="margin-top:6px">Not one of these? <button type="button" class="stk-btn-link" id="stk-i-new">Create a new sticker account</button></div>`;
+      } else {
+        h += `<div class="stk-i-none"><div class="stk-i-none-title">No sticker account found for “${esc(I.searched)}”</div>
+          <div class="stk-sub">Try their phone number or company name to be sure. If they've never bought stickers from us, create a new account — it will belong to <strong>${esc(I.website ? SHOP : (me() || SHOP))}</strong>.</div>
+          <button type="button" class="btn-primary" id="stk-i-new" style="margin-top:8px">+ Create sticker account${custName ? " for " + esc(custName) : ""}</button></div>`;
+      }
     }
     if ((acc || I.newAcc) && I.decision) {
       h += `<div class="stk-msg stk-msg-info">${esc(I.decision.message || "")}</div>`;
@@ -691,12 +727,14 @@
         const pin = intakeVal("stk-i-pin"); if (!pin) return;
         const res = await api("stickerAuth", { who: me(), pin: pin });
         if (res.ok) { ss.set(PIN_KEY(me()), pin); I.msg = ""; drawIntake(); ensureAccounts(); } else { I.msg = res.error || "Wrong PIN"; drawIntake(); }
+      } else if (t.id === "stk-i-go") {
+        runSearch(intakeVal("stk-i-q"));
       } else if (t.closest(".stk-i-pick")) {
         I.msg = ""; I.accountId = t.closest(".stk-i-pick").dataset.id; I.newAcc = null; I.picked = {}; I.extra = []; resolve();
       } else if (t.id === "stk-i-new") {
         I.msg = ""; I.newAcc = { company: "" }; I.accountId = ""; I.picked = {}; I.extra = [{ name: "", artwork: "", amount: "", listPrice: "" }]; resolve();
       } else if (t.id === "stk-i-change") {
-        I.accountId = ""; I.newAcc = null; I.decision = null; I.picked = {}; I.extra = []; drawIntake();
+        I.accountId = ""; I.newAcc = null; I.decision = null; I.picked = {}; I.extra = []; if (I.searched !== null) I.results = searchAccounts(I.searched); drawIntake();
       } else if (t.id === "stk-i-xadd") {
         I.extra.push({ name: "", artwork: "", amount: "", listPrice: "" }); drawIntake();
       } else if (t.classList.contains("stk-i-xdel")) {
@@ -710,7 +748,7 @@
     });
     intakeBox.addEventListener("input", e => {
       const t = e.target, c = t.classList;
-      if (t.id === "stk-i-q") { I.q = t.value; drawIntake(); return; }
+      if (t.id === "stk-i-q") { I.q = t.value; return; }
       if (t.id === "stk-i-company" && I.newAcc) { I.newAcc.company = t.value; return; }
       if (c.contains("stk-i-amt")) I.picked[t.dataset.id].amount = t.value;
       else if (c.contains("stk-i-list")) I.picked[t.dataset.id].listPrice = t.value;
@@ -720,12 +758,9 @@
       else if (c.contains("stk-i-xlist")) I.extra[t.dataset.i].listPrice = t.value;
       refreshRing();
     });
-    intakeBox.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "stk-i-pin") { e.preventDefault(); intakeBox.querySelector("#stk-i-pin-go").click(); } });
+    intakeBox.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "stk-i-q") { e.preventDefault(); runSearch(e.target.value); return; }
+      if (e.key === "Enter" && e.target.id === "stk-i-pin") { e.preventDefault(); intakeBox.querySelector("#stk-i-pin-go").click(); } });
   }
-  // Customer name/phone typed above → refresh suggestions.
-  document.addEventListener("input", e => {
-    if (intakeBox && ["ji-customer", "ji-phone", "ji-email"].indexOf(e.target.id) !== -1 && !I.accountId && !I.newAcc && !I.q) drawIntake();
-  });
   setInterval(mountIntake, 600);
 
   // Block "Create Job" until the sticker box is complete, and remember what to save.
@@ -832,8 +867,19 @@
   .stk-intake .stk-check{display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px}
   .stk-intake .stk-i-acc{display:flex;justify-content:space-between;gap:10px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px}
   .stk-intake .stk-i-sug{display:flex;flex-direction:column;gap:4px;margin:6px 0}
-  .stk-intake .stk-i-pick{text-align:left;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px}
-  .stk-intake .stk-i-pick:hover{border-color:var(--primary)}
+  .stk-intake .stk-i-search{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:6px 0}
+  .stk-intake .stk-i-search-row{display:flex;gap:8px;margin-bottom:6px}
+  .stk-intake .stk-i-search-row input{flex:1;min-width:0;font-size:15px;padding:9px 12px}
+  .stk-intake .stk-i-go{white-space:nowrap;padding:9px 18px}
+  .stk-intake .stk-i-hint{font-size:13px;color:var(--muted);padding:6px 2px}
+  .stk-intake .stk-i-found{font-size:13px;font-weight:650;color:#12633e;margin:8px 0 6px}
+  .stk-intake .stk-i-results{display:flex;flex-direction:column;gap:6px}
+  .stk-intake .stk-i-res{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+  .stk-intake .stk-i-res:hover{border-color:var(--primary)}
+  .stk-intake .stk-i-res-name{font-weight:700;font-size:14px}
+  .stk-intake .stk-i-res-meta{font-size:12px;margin-top:3px}
+  .stk-intake .stk-i-none{background:#fff3de;border:1px solid #f0c27a;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13px}
+  .stk-intake .stk-i-none-title{font-weight:700;color:#9f3f08;margin-bottom:4px}
   .stk-intake .stk-btn-light{background:var(--surface);border:1px solid var(--line);color:var(--text)}
   .stk-intake .stk-btn-link{background:none;border:0;padding:0;color:var(--primary);font-weight:650;cursor:pointer}
   .stk-intake .stk-table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
