@@ -3,6 +3,7 @@
  * Loaded after app.js. Self-contained: adds its own tab(s) and screens and
  * talks only to the "sticker…" backend actions. Existing screens are untouched.
  * Step 2: Sticker Accounts (search / add / admin edit / import / export / PINs)
+ * Step 3: sticker box in Job Intake (Vinyl Stickers) + ring-up after Create Job
  * ========================================================================== */
 (function () {
   "use strict";
@@ -542,6 +543,254 @@
   // Admin also signs out after 20 minutes without admin activity.
   setInterval(() => { if (ss.get(ADMIN_KEY) && !adminPin()) { setMsg("Admin signed out after 20 minutes of inactivity.", "info"); S.editId = ""; if (state.tab === TAB_ID) draw(); } }, 60000);
 
+
+  // ======================================================================
+  // Step 3: sticker box inside Job Intake (In-house Printing → Vinyl Stickers)
+  // ======================================================================
+  const I = { accountId: "", website: false, q: "", picked: {}, extra: [], decision: null, msg: "", newAcc: null, busy: false, pending: null };
+  const enabledYes = () => S.settings && String(S.settings.enabled).toLowerCase() === "yes";
+  const money = n => "R" + Number(n || 0).toFixed(2);
+  const intakeReset = () => { I.accountId = ""; I.website = false; I.q = ""; I.picked = {}; I.extra = []; I.decision = null; I.msg = ""; I.newAcc = null; };
+
+  function vinylHost() {
+    const h = document.getElementById("ji-vinyl-extras");
+    return h && h.style.display !== "none" ? h : null;
+  }
+  function intakeVal(id) { const el = document.getElementById(id); return el ? String(el.value || "").trim() : ""; }
+  function selAccount() { return S.accounts.find(a => a.id === I.accountId) || null; }
+  function suggestions() {
+    const q = (I.q || intakeVal("ji-customer")).toLowerCase(), ph = intakeVal("ji-phone").replace(/\D/g, ""), em = intakeVal("ji-email").toLowerCase();
+    if (!q && !ph && !em) return [];
+    return S.accounts.filter(a => {
+      const hay = [a.name, a.company, a.email].join(" ").toLowerCase();
+      return (q && hay.indexOf(q) !== -1) || (ph && ph.length >= 6 && String(a.phone || "").replace(/\D/g, "").indexOf(ph.slice(-9)) !== -1) || (em && String(a.email || "").toLowerCase() === em);
+    }).slice(0, 6);
+  }
+  // Which lines the order will produce, worked out the same way the server does.
+  function plannedLines() {
+    const d = I.decision; if (!d) return [];
+    const acc = selAccount(), out = [];
+    const allNew = !acc || d.scenario === "lapsed" || d.scenario === "website_new";
+    if (acc) (acc.designs || []).forEach(ds => {
+      const p = I.picked[ds.id]; if (!p) return;
+      const type = allNew ? "New" : "Reorder";
+      out.push({ key: ds.id, design: ds.name, type: type, credited: I.website ? SHOP : (type === "New" ? d.newTo : d.reorderTo), amount: p.amount, listPrice: p.listPrice });
+    });
+    I.extra.forEach((x, i) => out.push({ key: "x" + i, design: x.name, type: "New", credited: I.website ? SHOP : d.newTo, amount: x.amount, listPrice: x.listPrice }));
+    return out;
+  }
+  function problems() {
+    const lines = plannedLines(), errs = [];
+    if (!isAdmin() && !myPin()) errs.push("Enter your sticker PIN.");
+    if (!I.accountId && !I.newAcc) errs.push("Pick the customer's sticker account, or tick “New sticker customer”.");
+    if (!lines.length) errs.push("Tick a saved design or add a new design.");
+    lines.forEach(l => { if (!(Number(l.amount) > 0)) errs.push("Enter the amount for “" + (l.design || "new design") + "”."); if (!String(l.design || "").trim()) errs.push("Name each new design."); });
+    return errs;
+  }
+
+  async function resolve() {
+    I.decision = null; drawIntake();
+    const res = await api("stickerResolve", Object.assign({ accountId: I.accountId, website: I.website }, authBody()));
+    if (res.ok) I.decision = res.data; else I.msg = res.error || "Could not check the account";
+    drawIntake();
+  }
+  async function ensureAccounts() {
+    if (S.accountsLoaded || S.loading || (!isAdmin() && !myPin())) return;
+    S.loading = true;
+    const res = await api("stickerAccounts", authBody());
+    S.loading = false;
+    if (res.ok) { S.accounts = res.data || []; S.accountsLoaded = true; } else I.msg = res.error || "";
+    drawIntake();
+  }
+
+  function intakeHtml() {
+    if (!isAdmin() && !myPin()) {
+      if (!me()) return `<p>Select your name in the <strong>Staff</strong> box at the top first.</p>`;
+      return `<p class="stk-sub">Sticker sales need your PIN, ${esc(me())}, so commission goes to the right person.</p>
+        <div class="stk-row"><input id="stk-i-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Your sticker PIN" autocomplete="off"><button type="button" id="stk-i-pin-go" class="btn-primary">Unlock</button></div>
+        ${I.msg ? `<div class="stk-msg stk-msg-error">${esc(I.msg)}</div>` : ""}`;
+    }
+    if (!S.accountsLoaded) return `<p class="stk-sub">Loading sticker accounts…</p>`;
+    const acc = selAccount();
+    let h = `<label class="stk-check"><input type="checkbox" id="stk-i-web" ${I.website ? "checked" : ""}> Website order / not assigned to anyone → <strong>Shop</strong></label>`;
+    if (acc) {
+      h += `<div class="stk-i-acc"><div><strong>${esc(acc.company || acc.name)}</strong>${acc.company ? " · " + esc(acc.name) : ""} <span class="stk-sub">${esc(acc.phone || "")}</span><br>
+        Owner: <strong>${esc(acc.owner || SHOP)}</strong> · <span class="stk-pill stk-pill-${acc.status === "Lapsed" ? "lapsed" : "active"}">${esc(acc.status)}</span> · last order ${esc(acc.lastOrder || "—")}</div>
+        <button type="button" class="stk-btn-link" id="stk-i-change">Change</button></div>`;
+    } else if (I.newAcc) {
+      h += `<div class="stk-i-acc"><div><strong>New sticker customer:</strong> ${esc(intakeVal("ji-customer") || "(type the customer name above)")}
+        <div class="stk-row"><input id="stk-i-company" placeholder="Company (optional)" value="${esc(I.newAcc.company || "")}"></div></div>
+        <button type="button" class="stk-btn-link" id="stk-i-change">Change</button></div>`;
+    } else {
+      const sug = suggestions();
+      h += `<div class="stk-row"><input id="stk-i-q" placeholder="Search sticker accounts (name, company, phone)" value="${esc(I.q)}" style="flex:1;min-width:220px"></div>
+        <div class="stk-i-sug">${sug.map(a => `<button type="button" class="stk-i-pick" data-id="${esc(a.id)}"><strong>${esc(a.company || a.name)}</strong> ${a.company ? esc(a.name) + " · " : ""}${esc(a.phone || "")} · owner ${esc(a.owner || SHOP)}${a.status === "Lapsed" ? " · lapsed" : ""}</button>`).join("") ||
+          `<span class="stk-sub">${(I.q || intakeVal("ji-customer")) ? "No matching sticker account." : "Type to search, or it uses the customer name above."}</span>`}</div>
+        <button type="button" class="btn-light stk-btn-light" id="stk-i-new">+ New sticker customer (not in the list)</button>`;
+    }
+    if ((acc || I.newAcc) && I.decision) {
+      h += `<div class="stk-msg stk-msg-info">${esc(I.decision.message || "")}</div>`;
+      const designs = acc ? (acc.designs || []) : [];
+      h += `<table class="stk-table stk-i-table"><thead><tr><th></th><th>Design</th><th>Amount charged (incl VAT)</th><th>Printstation price <span class="stk-sub">(only if discounted)</span></th></tr></thead><tbody>`;
+      designs.forEach(d => {
+        const p = I.picked[d.id];
+        h += `<tr><td><input type="checkbox" class="stk-i-d" data-id="${esc(d.id)}" ${p ? "checked" : ""}></td><td>${esc(d.name)}<div class="stk-sub">${esc(d.artwork || "")}</div></td>
+          <td>${p ? `<input class="stk-i-amt" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.amount)}" placeholder="R">` : ""}</td>
+          <td>${p ? `<input class="stk-i-list" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.listPrice)}" placeholder="R">` : ""}</td></tr>`;
+      });
+      I.extra.forEach((x, i) => {
+        h += `<tr><td><button type="button" class="stk-btn-link stk-i-xdel" data-i="${i}" title="Remove">✕</button></td>
+          <td><input class="stk-i-xname" data-i="${i}" placeholder="New design name" value="${esc(x.name)}"><input class="stk-i-xart" data-i="${i}" placeholder="Artwork file / folder (optional)" value="${esc(x.artwork)}"></td>
+          <td><input class="stk-i-xamt" data-i="${i}" type="number" min="0" step="0.01" value="${esc(x.amount)}" placeholder="R"></td>
+          <td><input class="stk-i-xlist" data-i="${i}" type="number" min="0" step="0.01" value="${esc(x.listPrice)}" placeholder="R"></td></tr>`;
+      });
+      h += `</tbody></table><button type="button" class="btn-light stk-btn-light" id="stk-i-xadd">+ Add a new design</button>`;
+      h += `<div id="stk-i-ring">${ringHtml()}</div>`;
+    } else if (acc || I.newAcc) h += `<p class="stk-sub">Checking the account…</p>`;
+    if (I.msg) h += `<div class="stk-msg stk-msg-error">${esc(I.msg)}</div>`;
+    return h;
+  }
+  function ringHtml() {
+    const lines = plannedLines();
+    if (!lines.length) return "";
+    return `<div class="stk-ring"><div class="stk-ring-title">Ring up in Hike as:</div>
+      ${lines.map(l => {
+        const disc = Number(l.listPrice) > 0 && Number(l.amount) > 0 && Number(l.amount) < Number(l.listPrice);
+        return `<div class="stk-ring-line">Custom Stickers – ${esc(l.type)} → ${esc(l.credited)} <span class="stk-ring-amt">${Number(l.amount) > 0 ? money(l.amount) : "R—"}${l.design ? " · " + esc(l.design) : ""}</span>${disc ? ` <span class="stk-pill stk-pill-lapsed">Discount — awaiting manager approval</span>` : ""}</div>`;
+      }).join("")}
+      <div class="stk-sub">Write the <strong>size and quantity</strong> in the Hike sale note, and put the Hike sales reference on the job.</div></div>`;
+  }
+
+  let intakeBox = null;
+  function drawIntake() {
+    if (!intakeBox || !document.body.contains(intakeBox)) return;
+    const q = document.activeElement && document.activeElement.id === "stk-i-q" ? document.activeElement.selectionStart : null;
+    intakeBox.querySelector(".stk-i-body").innerHTML = intakeHtml();
+    if (q != null) { const el = intakeBox.querySelector("#stk-i-q"); if (el) { el.focus(); try { el.setSelectionRange(q, q); } catch (_e) { /* ignore */ } } }
+  }
+  function refreshRing() { const r = intakeBox && intakeBox.querySelector("#stk-i-ring"); if (r) r.innerHTML = ringHtml(); }
+
+  function mountIntake() {
+    const host = vinylHost();
+    if (!host || !enabledYes()) { if (intakeBox && !host) { intakeBox.remove(); intakeBox = null; intakeReset(); I.pending = null; } return; }
+    if (intakeBox && document.body.contains(intakeBox) && intakeBox.previousElementSibling === host) return;
+    if (intakeBox) intakeBox.remove();
+    intakeReset();
+    intakeBox = document.createElement("div");
+    intakeBox.className = "stk-intake";
+    intakeBox.innerHTML = `<h4>Sticker sale &amp; commission <span class="stk-sub">— required for vinyl sticker jobs</span></h4><div class="stk-i-body"></div>`;
+    host.insertAdjacentElement("afterend", intakeBox);
+    bindIntake();
+    drawIntake();
+    ensureAccounts();
+  }
+  function bindIntake() {
+    intakeBox.addEventListener("click", async e => {
+      const t = e.target;
+      if (t.id === "stk-i-pin-go") {
+        const pin = intakeVal("stk-i-pin"); if (!pin) return;
+        const res = await api("stickerAuth", { who: me(), pin: pin });
+        if (res.ok) { ss.set(PIN_KEY(me()), pin); I.msg = ""; drawIntake(); ensureAccounts(); } else { I.msg = res.error || "Wrong PIN"; drawIntake(); }
+      } else if (t.closest(".stk-i-pick")) {
+        I.msg = ""; I.accountId = t.closest(".stk-i-pick").dataset.id; I.newAcc = null; I.picked = {}; I.extra = []; resolve();
+      } else if (t.id === "stk-i-new") {
+        I.msg = ""; I.newAcc = { company: "" }; I.accountId = ""; I.picked = {}; I.extra = [{ name: "", artwork: "", amount: "", listPrice: "" }]; resolve();
+      } else if (t.id === "stk-i-change") {
+        I.accountId = ""; I.newAcc = null; I.decision = null; I.picked = {}; I.extra = []; drawIntake();
+      } else if (t.id === "stk-i-xadd") {
+        I.extra.push({ name: "", artwork: "", amount: "", listPrice: "" }); drawIntake();
+      } else if (t.classList.contains("stk-i-xdel")) {
+        I.extra.splice(Number(t.dataset.i), 1); drawIntake();
+      }
+    });
+    intakeBox.addEventListener("change", e => {
+      const t = e.target;
+      if (t.id === "stk-i-web") { I.website = t.checked; if (I.accountId || I.newAcc) resolve(); else drawIntake(); }
+      else if (t.classList.contains("stk-i-d")) { if (t.checked) I.picked[t.dataset.id] = { amount: "", listPrice: "" }; else delete I.picked[t.dataset.id]; drawIntake(); }
+    });
+    intakeBox.addEventListener("input", e => {
+      const t = e.target, c = t.classList;
+      if (t.id === "stk-i-q") { I.q = t.value; drawIntake(); return; }
+      if (t.id === "stk-i-company" && I.newAcc) { I.newAcc.company = t.value; return; }
+      if (c.contains("stk-i-amt")) I.picked[t.dataset.id].amount = t.value;
+      else if (c.contains("stk-i-list")) I.picked[t.dataset.id].listPrice = t.value;
+      else if (c.contains("stk-i-xname")) I.extra[t.dataset.i].name = t.value;
+      else if (c.contains("stk-i-xart")) I.extra[t.dataset.i].artwork = t.value;
+      else if (c.contains("stk-i-xamt")) I.extra[t.dataset.i].amount = t.value;
+      else if (c.contains("stk-i-xlist")) I.extra[t.dataset.i].listPrice = t.value;
+      refreshRing();
+    });
+    intakeBox.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "stk-i-pin") { e.preventDefault(); intakeBox.querySelector("#stk-i-pin-go").click(); } });
+  }
+  // Customer name/phone typed above → refresh suggestions.
+  document.addEventListener("input", e => {
+    if (intakeBox && ["ji-customer", "ji-phone", "ji-email"].indexOf(e.target.id) !== -1 && !I.accountId && !I.newAcc && !I.q) drawIntake();
+  });
+  setInterval(mountIntake, 600);
+
+  // Block "Create Job" until the sticker box is complete, and remember what to save.
+  document.addEventListener("click", e => {
+    const btn = e.target && e.target.closest && e.target.closest("#ji-save");
+    if (!btn || !intakeBox || !vinylHost() || !enabledYes()) return;
+    const errs = problems();
+    if (errs.length) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      I.msg = "Sticker box: " + errs[0]; drawIntake();
+      intakeBox.scrollIntoView({ behavior: "smooth", block: "center" });
+      toast(errs[0], "error");
+      return;
+    }
+    I.msg = "";
+    const acc = selAccount();
+    const num = v => (v === "" || v == null ? "" : Number(v));
+    I.pending = {
+      at: Date.now(), accountId: acc ? acc.id : "", website: I.website,
+      newAccount: acc ? null : { name: intakeVal("ji-customer"), company: (I.newAcc && I.newAcc.company) || "", phone: intakeVal("ji-phone"), email: intakeVal("ji-email") },
+      items: (acc ? (acc.designs || []).filter(d => I.picked[d.id]).map(d => ({ designId: d.id, amount: num(I.picked[d.id].amount), listPrice: num(I.picked[d.id].listPrice) })) : [])
+        .concat(I.extra.map(x => ({ newDesign: { name: x.name.trim(), artwork: x.artwork.trim() }, amount: num(x.amount), listPrice: num(x.listPrice) }))),
+      auth: authBody(),
+    };
+  }, true);
+
+  // After the job is created, save the sticker lines against its Job # and show the ring-up.
+  const origFetch = window.fetch;
+  window.fetch = function (url, opts) {
+    const p = origFetch.apply(this, arguments);
+    let body = null;
+    try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
+    if (!body || body.action !== "createJob" || !I.pending || !vinylHost() || Date.now() - I.pending.at > 120000) { if (body && body.action === "createJob") I.pending = null; return p; }
+    const pending = I.pending; I.pending = null;
+    p.then(r => r.clone().json()).then(out => {
+      if (!out || !out.ok) { I.pending = pending; return; } // job failed → keep for the retry
+      const d = out.data || {};
+      const jobNo = d["Job #"] || d.jobNo || (typeof toLocalJob === "function" ? toLocalJob(d).jobNo : "");
+      const orderNo = (body.job && body.job.orderGroup) || d["Order #"] || "";
+      saveLines(Object.assign({ jobNo: jobNo, orderNo: orderNo, note: "" }, pending));
+    }).catch(() => { /* app shows its own error */ });
+    return p;
+  };
+  async function saveLines(p) {
+    const body = Object.assign({}, p.auth, { jobNo: p.jobNo, orderNo: p.orderNo, accountId: p.accountId, website: p.website, newAccount: p.newAccount, items: p.items });
+    let res = await api("stickerSaveLines", body);
+    if (!res.ok && !res.authFailed) res = await api("stickerSaveLines", body); // one retry for a cold server
+    intakeReset(); S.accountsLoaded = false;
+    ringModal(p, res);
+  }
+  function ringModal(p, res) {
+    const m = document.createElement("div");
+    m.className = "modal-overlay stk-modal stk-ring-modal"; m.style.zIndex = "10050";
+    const ok = res && res.ok, lines = ok ? res.data.lines : [];
+    m.innerHTML = `<div class="modal-card" style="max-width:560px;width:94vw">
+      <div class="modal-title">${ok ? "Ring this up in Hike" : "Sticker commission NOT saved"}</div>
+      ${ok ? `<p class="stk-sub">Job ${esc(p.jobNo)}${p.orderNo ? " · Order " + esc(p.orderNo) : ""}</p>
+        ${lines.map(l => `<div class="stk-ring-line big">Custom Stickers – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div></div>`).join("")}
+        <ol class="stk-steps"><li>Ring up the product and variant shown above.</li><li>Write the <strong>size and quantity</strong> in the Hike sale note.</li><li>Put the <strong>Hike sales reference</strong> on the job and mark it Paid — commission only counts once paid.</li></ol>`
+      : `<p>The job ${esc(p.jobNo)} was created, but the sticker details didn't save: <strong>${esc((res && res.error) || "unknown error")}</strong>.</p><p>Tell Wesley or Natasché so they can add it, and note the Job # above.</p>`}
+      <div class="stk-row" style="justify-content:flex-end"><button type="button" class="btn-primary" id="stk-ring-ok">Done</button></div></div>`;
+    document.body.appendChild(m);
+    m.querySelector("#stk-ring-ok").addEventListener("click", () => m.remove());
+  }
+
   // ---------------------------------------------------------------- styles
   const css = document.createElement("style");
   css.textContent = `
@@ -576,6 +825,34 @@
   .stk-root .stk-designs-row>td{background:var(--surface-soft)}
   .stk-root .stk-designs{padding:6px 4px}
   .stk-root .stk-mini th,.stk-root .stk-mini td{padding:4px 6px}
+  .stk-intake{border:2px solid #f0b429;background:#fffaf0;border-radius:12px;padding:12px 14px;margin:12px 0}
+  .stk-intake h4{margin:0 0 8px}
+  .stk-intake .stk-sub,.stk-ring-modal .stk-sub{font-size:12px;color:var(--muted);font-weight:400}
+  .stk-intake .stk-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+  .stk-intake .stk-check{display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px}
+  .stk-intake .stk-i-acc{display:flex;justify-content:space-between;gap:10px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px}
+  .stk-intake .stk-i-sug{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+  .stk-intake .stk-i-pick{text-align:left;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px}
+  .stk-intake .stk-i-pick:hover{border-color:var(--primary)}
+  .stk-intake .stk-btn-light{background:var(--surface);border:1px solid var(--line);color:var(--text)}
+  .stk-intake .stk-btn-link{background:none;border:0;padding:0;color:var(--primary);font-weight:650;cursor:pointer}
+  .stk-intake .stk-table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
+  .stk-intake .stk-table th{text-align:left;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);padding:4px 6px}
+  .stk-intake .stk-table td{border-bottom:1px solid var(--line-soft);padding:5px 6px;vertical-align:top}
+  .stk-intake .stk-table input[type=number]{width:110px}
+  .stk-intake .stk-i-xname,.stk-intake .stk-i-xart{display:block;width:100%;margin-bottom:4px}
+  .stk-intake .stk-msg,.stk-ring-modal .stk-msg{margin-top:8px;padding:8px 12px;border-radius:8px;font-size:13px}
+  .stk-intake .stk-msg-info{background:var(--primary-soft);color:#1e4f9c}.stk-intake .stk-msg-error{background:#fee6e6;color:#9e1f1f}
+  .stk-intake .stk-pill,.stk-ring-modal .stk-pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
+  .stk-intake .stk-pill-active{background:#dbf6e7;color:#12633e}.stk-pill-lapsed{background:#fff3de;color:#9f3f08}
+  .stk-ring{background:#0f1e38;color:#fff;border-radius:10px;padding:10px 14px;margin-top:10px}
+  .stk-ring .stk-sub{color:#c9d3e6}
+  .stk-ring-title{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#f0b429;font-weight:700}
+  .stk-ring-line{font-size:18px;font-weight:800;margin:4px 0}
+  .stk-ring-amt{font-size:13px;font-weight:500;opacity:.9}
+  .stk-ring-modal .stk-ring-line.big{font-size:20px;background:#0f1e38;color:#fff;border-radius:10px;padding:10px 14px;margin:8px 0}
+  .stk-ring-modal .stk-steps{font-size:14px;padding-left:20px}
+  .stk-ring-modal .stk-row{display:flex;gap:8px;margin-top:10px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
   document.head.appendChild(css);
