@@ -791,6 +791,16 @@
   // After the job is created, save the sticker lines against its Job # and show the ring-up.
   const origFetch = window.fetch;
   window.fetch = function (url, opts) {
+    try { // School Labels are always printed on matt vinyl
+      if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1 && opts.body.indexOf(SL_NAME) !== -1) {
+        const b = JSON.parse(opts.body), j = b.job || {};
+        if ((j["Product Type"] === SL_NAME || j["In-House Product Type"] === SL_NAME) && !/Material:/i.test(j.specs || "")) {
+          j.specs = [j.specs, "Material: Matt Vinyl (Outdoor)"].filter(Boolean).join("\n");
+          opts = Object.assign({}, opts, { body: JSON.stringify(b) });
+          arguments[1] = opts;
+        }
+      }
+    } catch (_e) { /* ignore */ }
     const p = origFetch.apply(this, arguments);
     let body = null;
     try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
@@ -841,7 +851,6 @@
       SPEC_SCHEMAS.inhouse[SL_NAME] = [
         { id: "label_names", label: "Name(s) on the labels", type: "text", placeholder: "e.g. Emma Smith, Liam Smith" },
         { id: "sheets", label: "Number of sheets", type: "number", placeholder: "e.g. 2" },
-        { id: "material", label: "Material", type: "select", options: ["Gloss Vinyl (Outdoor)", "Matt Vinyl (Outdoor)"] },
       ];
     }
   } catch (_e) { /* ignore */ }
@@ -855,6 +864,13 @@
           list.splice(i >= 0 ? i + 1 : 0, 0, { label: SL_NAME, value: SL_NAME });
         }
         return list;
+      };
+    }
+    if (typeof getMimakiMediaGroup_ === "function") {
+      const origGroup = getMimakiMediaGroup_;
+      window.getMimakiMediaGroup_ = function (job) {
+        const p = String((job && (job.product || job.inhouseType)) || "").toLowerCase();
+        return p.indexOf("school label") !== -1 ? "matte_vinyl" : origGroup.apply(this, arguments);
       };
     }
     if (typeof isMimakiJob_ === "function") {
@@ -894,7 +910,7 @@
     const sec = document.getElementById("ji-artwork-section");
     if (on && sec && !note) {
       note = document.createElement("div"); note.id = "stk-sl-note"; note.className = "stk-sl-note";
-      note.innerHTML = `<strong>🏷️ School labels:</strong> no artwork needed here — the labels are set up in the <a href="${SL_URL}" target="_blank" rel="noopener">School Labels app</a>. Artwork and approval are filled in for you, so once it's paid the job goes to the <strong>Mimaki Queue</strong>.`;
+      note.innerHTML = `<strong>🏷️ School labels:</strong> no artwork needed here — the labels are set up in the <a href="${SL_URL}" target="_blank" rel="noopener">School Labels app</a>. Printed on <strong>matt vinyl</strong>. Artwork and approval are filled in for you, so once it's paid the job goes to the <strong>Mimaki Queue</strong>.`;
       sec.insertBefore(note, sec.children[1] || null);
     } else if (!on && note) note.remove();
   }
