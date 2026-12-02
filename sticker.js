@@ -929,8 +929,14 @@
     const wrap = document.getElementById("ji-inhouse-search-wrap");
     if (!wrap) return;
     const kv = wrap.parentElement;
+    const sel = document.getElementById("ji-inhouse-type");
+    if (sel && !Array.from(sel.options).some(o => (o.value || o.text) === SL_NAME)) {
+      const o = document.createElement("option"); o.value = SL_NAME; o.text = SL_NAME;
+      const v = Array.from(sel.options).find(x => x.text === "Vinyl Stickers");
+      sel.insertBefore(o, v ? v.nextSibling : null);
+    }
     let btn = document.getElementById("stk-sl-btn");
-    if (!btn) {
+    if (false) {
       btn = document.createElement("button");
       btn.type = "button"; btn.id = "stk-sl-btn"; btn.className = "stk-sl-btn";
       btn.textContent = "🏷️ School Labels";
@@ -938,7 +944,7 @@
       btn.addEventListener("click", pickSchoolLabels);
       kv.appendChild(btn);
     }
-    btn.classList.toggle("on", isSchoolLabels());
+    if (btn) btn.remove();
     applySchoolLabels();
   }
   document.addEventListener("change", e => {
