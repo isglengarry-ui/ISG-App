@@ -4,6 +4,7 @@
  * talks only to the "sticker…" backend actions. Existing screens are untouched.
  * Step 2: Sticker Accounts (search / add / admin edit / import / export / PINs)
  * Step 3: sticker box in Job Intake (Vinyl Stickers) + ring-up after Create Job
+ * School Labels: quick button in intake, artwork auto-filled, shows in Mimaki Queue
  * ========================================================================== */
 (function () {
   "use strict";
@@ -826,6 +827,109 @@
     m.querySelector("#stk-ring-ok").addEventListener("click", () => m.remove());
   }
 
+
+  // ======================================================================
+  // School Labels: in-house product made in the School Labels app.
+  // Artwork lives in that app, so the intake fills the artwork fields for
+  // staff and the job flows into the Mimaki Queue like other vinyl work.
+  // ======================================================================
+  const SL_NAME = "School Labels";
+  const SL_SOURCE = "School Labels app";
+  const SL_URL = "https://isglengarry-ui.github.io/ISG-App/school-labels/";
+  try {
+    if (typeof SPEC_SCHEMAS !== "undefined" && SPEC_SCHEMAS.inhouse && !SPEC_SCHEMAS.inhouse[SL_NAME]) {
+      SPEC_SCHEMAS.inhouse[SL_NAME] = [
+        { id: "label_names", label: "Name(s) on the labels", type: "text", placeholder: "e.g. Emma Smith, Liam Smith" },
+        { id: "sheets", label: "Number of sheets", type: "number", placeholder: "e.g. 2" },
+        { id: "material", label: "Material", type: "select", options: ["Gloss Vinyl (Outdoor)", "Matt Vinyl (Outdoor)"] },
+      ];
+    }
+  } catch (_e) { /* ignore */ }
+  try {
+    if (typeof getIntakeAllProducts_ === "function") {
+      const origProducts = getIntakeAllProducts_;
+      window.getIntakeAllProducts_ = function () {
+        const list = origProducts.apply(this, arguments);
+        if (!list.some(p => String(p.value).toLowerCase() === "school labels")) {
+          const i = list.findIndex(p => p.value === "Vinyl Stickers");
+          list.splice(i >= 0 ? i + 1 : 0, 0, { label: SL_NAME, value: SL_NAME });
+        }
+        return list;
+      };
+    }
+    if (typeof isMimakiJob_ === "function") {
+      const origMimaki = isMimakiJob_;
+      window.isMimakiJob_ = function (job) {
+        const p = String((job && (job.product || job.inhouseType)) || "").toLowerCase();
+        return p.indexOf("school label") !== -1 || origMimaki.apply(this, arguments);
+      };
+    }
+  } catch (_e) { /* ignore */ }
+
+  const isSchoolLabels = () => intakeVal("ji-job-type") === "In-house Printing" && intakeVal("ji-inhouse-type") === SL_NAME;
+  function setField(id, value) {
+    const el = document.getElementById(id); if (!el) return;
+    if (el.tagName === "SELECT" && !Array.from(el.options).some(o => (o.value || o.text) === value)) {
+      const o = document.createElement("option"); o.value = value; o.text = value; el.add(o);
+    }
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  function applySchoolLabels() {
+    const on = isSchoolLabels();
+    const src = document.getElementById("ji-artwork-source");
+    if (!src) return;
+    if (on) {
+      if (src.value !== SL_SOURCE) setField("ji-artwork-source", SL_SOURCE);
+      if (intakeVal("ji-artwork-link") !== SL_URL) setField("ji-artwork-link", SL_URL);
+      if (intakeVal("ji-artwork-approved") !== "true") setField("ji-artwork-approved", "true");
+      src.dataset.slAuto = "1";
+    } else if (src.dataset.slAuto) {
+      delete src.dataset.slAuto;
+      if (src.value === SL_SOURCE) setField("ji-artwork-source", "");
+      if (intakeVal("ji-artwork-link") === SL_URL) setField("ji-artwork-link", "");
+      if (intakeVal("ji-artwork-approved") === "true") setField("ji-artwork-approved", "false");
+    }
+    let note = document.getElementById("stk-sl-note");
+    const sec = document.getElementById("ji-artwork-section");
+    if (on && sec && !note) {
+      note = document.createElement("div"); note.id = "stk-sl-note"; note.className = "stk-sl-note";
+      note.innerHTML = `<strong>🏷️ School labels:</strong> no artwork needed here — the labels are set up in the <a href="${SL_URL}" target="_blank" rel="noopener">School Labels app</a>. Artwork and approval are filled in for you, so once it's paid the job goes to the <strong>Mimaki Queue</strong>.`;
+      sec.insertBefore(note, sec.children[1] || null);
+    } else if (!on && note) note.remove();
+  }
+  function pickSchoolLabels() {
+    const wrap = document.getElementById("ji-inhouse-search-wrap");
+    const input = wrap && wrap.querySelector(".ji-product-search-input");
+    if (input) input.value = SL_NAME;
+    const sel = document.getElementById("ji-inhouse-type");
+    if (!sel) return;
+    if (!Array.from(sel.options).some(o => (o.value || o.text) === SL_NAME)) { const o = document.createElement("option"); o.value = SL_NAME; o.text = SL_NAME; sel.add(o); }
+    sel.value = SL_NAME;
+    sel.dispatchEvent(new Event("change"));
+    setTimeout(applySchoolLabels, 0);
+  }
+  function mountSchoolButton() {
+    const wrap = document.getElementById("ji-inhouse-search-wrap");
+    if (!wrap) return;
+    const kv = wrap.parentElement;
+    let btn = document.getElementById("stk-sl-btn");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.type = "button"; btn.id = "stk-sl-btn"; btn.className = "stk-sl-btn";
+      btn.textContent = "🏷️ School Labels";
+      btn.title = "Labels made in the School Labels app — no artwork needed";
+      btn.addEventListener("click", pickSchoolLabels);
+      kv.appendChild(btn);
+    }
+    btn.classList.toggle("on", isSchoolLabels());
+    applySchoolLabels();
+  }
+  document.addEventListener("change", e => {
+    if (e.target && (e.target.id === "ji-inhouse-type" || e.target.id === "ji-job-type")) setTimeout(mountSchoolButton, 0);
+  }, true);
+  setInterval(mountSchoolButton, 700);
+
   // ---------------------------------------------------------------- styles
   const css = document.createElement("style");
   css.textContent = `
@@ -899,6 +1003,9 @@
   .stk-ring-modal .stk-ring-line.big{font-size:20px;background:#0f1e38;color:#fff;border-radius:10px;padding:10px 14px;margin:8px 0}
   .stk-ring-modal .stk-steps{font-size:14px;padding-left:20px}
   .stk-ring-modal .stk-row{display:flex;gap:8px;margin-top:10px}
+  .stk-sl-btn{margin-top:8px;padding:8px 14px;border-radius:999px;border:2px solid #f0b429;background:#fffaf0;color:#7a4b00;font-weight:700;cursor:pointer}
+  .stk-sl-btn:hover{background:#fff1d1}.stk-sl-btn.on{background:#f0b429;color:#1b1b1b}
+  .stk-sl-note{background:#fff8e6;border:1px solid #f0c27a;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
   document.head.appendChild(css);
