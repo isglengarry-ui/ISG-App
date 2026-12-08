@@ -4,6 +4,7 @@
  * talks only to the "sticker…" backend actions. Existing screens are untouched.
  * Step 2: Sticker Accounts (search / add / admin edit / import / export / PINs)
  * Step 3: sticker box in Job Intake (Vinyl Stickers) + ring-up after Create Job
+ * Step 4: admin Review queue + Commission report (cycles, cancel, close, CSV)
  * School Labels: quick button in intake, artwork auto-filled, shows in Mimaki Queue
  * ========================================================================== */
 (function () {
@@ -165,8 +166,12 @@
     if (S.showAdminLogin && !isAdmin()) parts.push(adminLoginCard());
     if (!isAdmin() && !myPin()) { parts.push(pinCard()); return parts.join(""); }
 
-    parts.push(listCard());
-    if (isAdmin()) parts.push(adminCard());
+    if (isAdmin()) {
+      parts.push(adminTabs());
+      if (R.view === "review") parts.push(reviewCard());
+      else if (R.view === "report") parts.push(reportCard());
+      else { parts.push(listCard()); parts.push(adminCard()); }
+    } else parts.push(listCard());
     if (S.editId) parts.push(editModal());
     return parts.join("");
   }
@@ -533,6 +538,10 @@
       [["Account ID", "Customer", "Company", "Phone", "Email", "Owner", "Status", "Registered", "Last order", "Designs", "Notes"]]
         .concat(S.accounts.map(a => [a.id, a.name, a.company, a.phone, a.email, a.owner, a.status, a.registered, a.lastOrder, (a.designs || []).map(d => d.name + (d.artwork ? " [" + d.artwork + "]" : "")).join("; "), a.notes]))));
     const t = root.querySelector("#stk-import-text"); if (t && S.importText) t.value = S.importText;
+    if (isAdmin()) {
+      bindAdmin4();
+      if (R.queue === null && !R.loadingQ && !R.queueErr) setTimeout(loadQueue, 0);
+    } else if (R.view !== "accounts" || R.queue) { R.view = "accounts"; R.queue = null; R.report = null; }
   }
 
   // Lock the staff PIN when the header staff name changes.
@@ -952,6 +961,237 @@
   }, true);
   setInterval(mountSchoolButton, 700);
 
+
+  // ======================================================================
+  // Step 4: admin Review queue + Commission report (per 23rd–22nd cycle)
+  // ======================================================================
+  const R = { view: "accounts", queue: null, queueErr: "", loadingQ: false, editId: "", rejectId: "",
+    month: "", report: null, reportErr: "", loadingR: false, cancelFor: "", person: "" };
+  const rand = n => "R" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function cycleOf(d) { // "YYYY-MM-DD" → cycle named by the month it ends in
+    const endDay = Number((S.settings && S.settings.cycleEndDay) || 22);
+    const p = d.split("-").map(Number);
+    let y = p[0], m = p[1];
+    if (p[2] > endDay) { m += 1; if (m > 12) { m = 1; y += 1; } }
+    return y + "-" + String(m).padStart(2, "0");
+  }
+  const todayStr = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+  function cycleList() {
+    const start = cycleOf(String((S.settings && S.settings.schemeStart) || "2026-12-01"));
+    const cur = cycleOf(todayStr());
+    const out = []; let [y, m] = start.split("-").map(Number);
+    for (let i = 0; i < 60; i++) {
+      const c = y + "-" + String(m).padStart(2, "0");
+      out.push(c); if (c >= cur) break;
+      m += 1; if (m > 12) { m = 1; y += 1; }
+    }
+    return out.reverse();
+  }
+  function cycleLabel(c) {
+    const endDay = Number((S.settings && S.settings.cycleEndDay) || 22);
+    const [y, m] = c.split("-").map(Number);
+    const mon = i => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(i + 12) % 12];
+    let start = `${endDay + 1} ${mon(m - 2)}`;
+    const ss = String((S.settings && S.settings.schemeStart) || "");
+    if (ss && cycleOf(ss) === c) { const sp = ss.split("-").map(Number); start = `${sp[2]} ${mon(sp[1] - 1)}`; }
+    return `${start} – ${endDay} ${mon(m - 1)} ${y}`;
+  }
+
+  async function loadQueue() {
+    R.loadingQ = true; draw();
+    const res = await api("stickerReviewQueue", authBody());
+    R.loadingQ = false;
+    if (res.ok) { R.queue = res.data || []; R.queueErr = ""; } else R.queueErr = res.error || "Could not load the review queue";
+    draw();
+  }
+  async function loadReport() {
+    if (!R.month) R.month = cycleOf(todayStr());
+    R.loadingR = true; draw();
+    const res = await api("stickerReport", Object.assign({ month: R.month }, authBody()));
+    R.loadingR = false;
+    if (res.ok) { R.report = res.data; R.reportErr = ""; } else { R.report = null; R.reportErr = res.error || "Could not load the report"; }
+    draw();
+  }
+
+  function adminTabs() {
+    const n = R.queue ? R.queue.length : null;
+    const b = (id, label) => `<button type="button" class="stk-tab${R.view === id ? " on" : ""}" data-view="${id}">${label}</button>`;
+    return `<div class="stk-tabs">${b("accounts", "Accounts")}${b("review", "Review queue" + (n ? ` <span class="stk-badge">${n}</span>` : ""))}${b("report", "Commission report")}</div>`;
+  }
+
+  // ---------------------------------------------------------------- review
+  function reviewCard() {
+    if (R.loadingQ && !R.queue) return `<section class="panel stk-card"><p class="stk-sub">Loading review queue…</p></section>`;
+    if (R.queueErr) return `<section class="panel stk-card"><div class="stk-msg stk-msg-error">${esc(R.queueErr)}</div></section>`;
+    const q = (R.queue || []).slice().sort((a, b) => (b.discount - a.discount) || String(a.captured).localeCompare(String(b.captured)));
+    let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>Review queue</h4>
+      <div class="stk-sub">Every sticker sale credited to a staff member waits here for an admin. Approved lines count towards commission once the job is <strong>Paid</strong> with a Hike sales reference. Shop sales are approved automatically.</div></div>
+      <button type="button" class="stk-btn-light" id="stk-q-refresh">↻ Refresh</button></div>`;
+    if (!q.length) return h + `<div class="stk-empty-box">✅ Nothing waiting — all sticker sales have been reviewed.</div></section>`;
+    const dc = q.filter(l => l.discount).length;
+    h += `<div class="stk-count">${q.length} line${q.length === 1 ? "" : "s"} waiting${dc ? ` · <strong style="color:#9f3f08">${dc} with a discount</strong> (need Wesley or Natasché's OK)` : ""}</div>
+      <div class="stk-table-wrap"><table class="stk-table"><thead><tr><th>Captured</th><th>Job</th><th>Customer · design</th><th>Type</th><th>Credited to</th><th>Amount</th><th>Paid?</th><th></th></tr></thead><tbody>`;
+    q.forEach(l => {
+      const editing = R.editId === l.id, rejecting = R.rejectId === l.id;
+      h += `<tr class="${l.discount ? "stk-disc-row" : ""}">
+        <td class="stk-nowrap">${esc(String(l.captured).slice(0, 10))}<div class="stk-sub">by ${esc(l.capturedBy || "?")}</div></td>
+        <td class="stk-nowrap"><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a>${l.orderNo && l.orderNo !== l.jobNo ? `<div class="stk-sub">Order ${esc(l.orderNo)}</div>` : ""}</td>
+        <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(l.design)}</div></td>
+        <td><span class="stk-pill ${l.type === "New" ? "stk-pill-new" : "stk-pill-re"}">${esc(l.type)}</span></td>
+        <td class="stk-strong">${esc(l.credited)}</td>
+        <td class="stk-nowrap">${rand(l.amount)}${l.discount ? `<div class="stk-disc">Discounted from ${rand(l.listPrice)} (−${rand(l.listPrice - l.amount)})</div>` : ""}${l.reprint ? `<div class="stk-sub">Reprint −${rand(l.reprint)}</div>` : ""}</td>
+        <td>${l.paid ? `<span class="stk-pill stk-pill-active">Paid</span><div class="stk-sub">${esc(l.salesRef || "")}</div>` : `<span class="stk-pill stk-pill-lapsed">Not yet</span><div class="stk-sub">${esc(l.jobStatus || "")}</div>`}</td>
+        <td class="stk-nowrap">${editing || rejecting ? "" : `<button type="button" class="btn-primary stk-q-ok" data-id="${esc(l.id)}">Approve</button>
+          <button type="button" class="stk-btn-light stk-q-edit" data-id="${esc(l.id)}">Edit</button>
+          <button type="button" class="stk-btn-light stk-q-rej" data-id="${esc(l.id)}">Reject</button>`}</td></tr>`;
+      if (editing) h += `<tr class="stk-sub-row"><td colspan="8"><div class="stk-inline">
+          <label>Type<select id="stk-qe-type"><option${l.type === "New" ? " selected" : ""}>New</option><option${l.type === "Reorder" ? " selected" : ""}>Reorder</option></select></label>
+          <label>Credited to<select id="stk-qe-cred">${ownerOptions().map(o => `<option${o === l.credited ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></label>
+          <label>Amount (incl VAT)<input id="stk-qe-amt" type="number" step="0.01" min="0" value="${esc(l.amount)}"></label>
+          <label>Reprint deduction<input id="stk-qe-rp" type="number" step="0.01" min="0" value="${esc(l.reprint || "")}" placeholder="R0 (staff error only)"></label>
+          <label style="flex:1;min-width:200px">Note (optional)<input id="stk-qe-note" placeholder="Why it was changed"></label>
+          <div class="stk-inline-btns"><button type="button" class="btn-primary stk-qe-save" data-id="${esc(l.id)}">Save &amp; approve</button><button type="button" class="stk-btn-light stk-q-cancel">Cancel</button></div></div></td></tr>`;
+      if (rejecting) h += `<tr class="stk-sub-row"><td colspan="8"><div class="stk-inline">
+          <label style="flex:1;min-width:260px">Reason for rejecting (the staff member will see this)<input id="stk-qr-note" placeholder="e.g. Not a sticker sale / discount not approved / misuse"></label>
+          <div class="stk-inline-btns"><button type="button" class="stk-btn-danger stk-qr-go" data-id="${esc(l.id)}">Reject line</button><button type="button" class="stk-btn-light stk-q-cancel">Cancel</button></div></div></td></tr>`;
+    });
+    h += `</tbody></table></div>`;
+    if (q.length > 1) h += `<div class="stk-row" style="justify-content:flex-end"><button type="button" class="stk-btn-light" id="stk-q-okall">Approve all ${q.filter(l => !l.discount).length} without a discount</button></div>`;
+    return h + `</section>`;
+  }
+
+  // ---------------------------------------------------------------- report
+  function reportCard() {
+    const cycles = cycleList();
+    if (!R.month) R.month = cycles[0];
+    const rep = R.report;
+    let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>Commission report</h4>
+      <div class="stk-sub">Counts approved lines on jobs that are <strong>Paid</strong>, in the cycle of the paid date. New sales are tiered on the person's whole New total (ex VAT); reorders earn a flat ${esc((S.settings && S.settings.rateReorder) || 5)}%.</div></div>
+      <div class="stk-row"><select id="stk-r-month">${cycles.map(c => `<option value="${c}"${c === R.month ? " selected" : ""}>${esc(cycleLabel(c))}${c === cycleOf(todayStr()) ? " (current)" : ""}</option>`).join("")}</select>
+      <button type="button" class="stk-btn-light" id="stk-r-refresh">↻</button></div></div>`;
+    if (R.loadingR && !rep) return h + `<p class="stk-sub">Working it out…</p></section>`;
+    if (R.reportErr) return h + `<div class="stk-msg stk-msg-error">${esc(R.reportErr)}</div></section>`;
+    if (!rep) return h + `</section>`;
+    const closed = rep.closed;
+    const ended = todayStr() > rep.range.end;
+    h += `<div class="stk-cycle-bar"><div><strong>${esc(rep.range.start)} → ${esc(rep.range.end)}</strong>
+        ${closed ? `<span class="stk-pill stk-pill-admin">Closed</span> <span class="stk-sub">by ${esc(closed.by)} ${esc(String(closed.at).slice(0, 16))} — figures are locked</span>`
+                 : ended ? `<span class="stk-pill stk-pill-lapsed">Ended — ready to close</span>` : `<span class="stk-pill stk-pill-active">In progress</span> <span class="stk-sub">figures change as jobs are paid and approved</span>`}</div>
+      <div class="stk-total">Total commission <strong>${rand(rep.totalCommission)}</strong></div></div>`;
+    if (rep.awaiting && rep.awaiting.length) h += `<div class="stk-msg stk-msg-warn">⚠️ ${rep.awaiting.length} paid line${rep.awaiting.length === 1 ? "" : "s"} in this cycle still need reviewing — they aren't counted yet. <button type="button" class="stk-btn-link" data-view="review">Open the review queue</button></div>`;
+    const who = R.person;
+    h += `<div class="stk-pay-cards">
+      <button type="button" class="stk-pay${!who ? " on" : ""}" data-person=""><div class="stk-pay-name">Everyone</div><div class="stk-pay-amt">${rand(rep.totalCommission)}</div><div class="stk-sub">payable this cycle</div></button>
+      ${rep.people.map(p => `<button type="button" class="stk-pay${who === p.name ? " on" : ""}${p.cancelled ? " cancelled" : ""}" data-person="${esc(p.name)}">
+        <div class="stk-pay-name">${esc(p.name)}</div><div class="stk-pay-amt">${rand(p.totalCommission)}</div>
+        <div class="stk-sub">${p.cancelled ? "cancelled" : `New ${rand(p.newCommission)} · Reorders ${rand(p.reorderCommission)}`}${p.awaitingReview ? `<br><span style="color:#9f3f08">${p.awaitingReview} awaiting review</span>` : ""}</div></button>`).join("")}
+    </div>`;
+    h += `<div class="stk-table-wrap"><table class="stk-table stk-rep"><thead><tr><th>Person</th><th>New sales<br><span class="stk-sub">incl VAT</span></th><th>New ex VAT</th><th>Tier</th><th>New commission</th><th>Reorders ex VAT</th><th>Reorder commission</th><th>Total</th><th></th></tr></thead><tbody>`;
+    rep.people.filter(p => !who || p.name === who).forEach(p => {
+      const next = p.nextTierRate ? `<div class="stk-sub">${rand(p.toNextTier)} more for ${p.nextTierRate}%</div>` : "";
+      h += `<tr class="${p.cancelled ? "stk-cancel-row" : ""}"><td class="stk-strong">${esc(p.name)}${p.awaitingReview ? `<div class="stk-sub" style="color:#9f3f08">${p.awaitingReview} awaiting review</div>` : ""}${p.cancelled ? `<div class="stk-sub" style="color:#9e1f1f">Cancelled: ${esc(p.cancelNote)}</div>` : ""}</td>
+        <td>${rand(p.newIncl)}</td><td>${rand(p.newEx)}</td>
+        <td class="stk-nowrap">Tier ${p.tier} · ${p.tierRate}%${next}</td>
+        <td>${rand(p.newCommission)}</td><td>${rand(p.reorderEx)}</td><td>${rand(p.reorderCommission)}</td>
+        <td class="stk-strong">${p.cancelled ? `<s>${rand(p.calculatedCommission)}</s> R0.00` : rand(p.totalCommission)}</td>
+        <td class="stk-nowrap">${closed ? "" : p.cancelled ? `<button type="button" class="stk-btn-light stk-r-uncancel" data-p="${esc(p.name)}">Restore</button>` : `<button type="button" class="stk-btn-light stk-r-cancel" data-p="${esc(p.name)}" title="Misuse cancels this person's commission for the cycle">Cancel…</button>`}</td></tr>`;
+      if (R.cancelFor === p.name) h += `<tr class="stk-sub-row"><td colspan="9"><div class="stk-inline"><label style="flex:1;min-width:260px">Reason (misuse cancels ${esc(p.name)}'s commission for this cycle)<input id="stk-rc-note" placeholder="What happened"></label>
+        <div class="stk-inline-btns"><button type="button" class="stk-btn-danger" id="stk-rc-go">Cancel commission</button><button type="button" class="stk-btn-light" id="stk-rc-x">Keep</button></div></div></td></tr>`;
+    });
+    if (!who) h += `<tr class="stk-shop-row"><td>Shop <span class="stk-sub">(no commission)</span></td><td>${rand(rep.shop.newIncl)}</td><td colspan="3"></td><td colspan="4" class="stk-sub">Reorders incl VAT ${rand(rep.shop.reorderIncl)}</td></tr>`;
+    h += `</tbody></table></div>`;
+    // counted lines
+    const lines = (rep.lines || []).filter(l => !who || l.credited === who);
+    h += `<details class="stk-lines"${who ? " open" : ""}><summary>${who ? esc(who) + "'s sales counted" : "Lines counted"} (${lines.length})</summary>${lines.length ? linesTable(lines) : `<p class="stk-sub">None yet.</p>`}</details>`;
+    const rej = (rep.rejected || []).filter(l => !who || l.credited === who);
+    if (rej.length) h += `<details class="stk-lines"><summary>Rejected (${rej.length})</summary>${linesTable(rej, true)}</details>`;
+    h += `<div class="stk-row" style="justify-content:space-between;margin-top:12px">
+      <button type="button" class="stk-btn-light" id="stk-r-csv">⬇ Export for payroll (CSV)</button>
+      ${closed ? `<button type="button" class="stk-btn-light" id="stk-r-reopen">Reopen cycle</button>`
+               : ended ? `<button type="button" class="btn-primary" id="stk-r-close"${rep.awaiting && rep.awaiting.length ? " disabled title=\"Review the waiting lines first\"" : ""}>Close cycle &amp; lock figures</button>` : `<span class="stk-sub">You can close this cycle after ${esc(rep.range.end)}.</span>`}</div>`;
+    return h + `</section>`;
+  }
+  function linesTable(lines, showNote) {
+    return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Hike ref</th><th>Customer · design</th><th>Type</th><th>Credited</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
+      <td class="stk-nowrap">${esc(l.date)}${l.dateEstimated ? "*" : ""}</td><td><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a></td><td>${esc(l.salesRef || "")}</td>
+      <td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(l.design)}</div></td><td>${esc(l.type)}</td><td>${esc(l.credited)}</td>
+      <td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+  }
+
+  async function review(id, decision, extra) {
+    const res = await api("stickerReviewLine", Object.assign({ lineId: id, decision: decision, reviewer: me() || "Admin" }, extra || {}, authBody()));
+    if (!res.ok) { setMsg(res.error, "error"); return false; }
+    return true;
+  }
+  function bindAdmin4() {
+    root.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", e => {
+      e.preventDefault(); R.view = b.dataset.view; S.msg = "";
+      if (R.view === "review") loadQueue(); else if (R.view === "report") { loadReport(); if (!R.queue) loadQueue(); } else draw();
+    }));
+    root.querySelectorAll(".stk-job").forEach(a => a.addEventListener("click", e => {
+      e.preventDefault(); state.selectedJobNo = a.dataset.job; state.tab = "job_detail"; render();
+    }));
+    on("#stk-q-refresh", "click", loadQueue);
+    root.querySelectorAll(".stk-q-ok").forEach(b => b.addEventListener("click", () => run(async () => {
+      if (await review(b.dataset.id, "Approved")) { setMsg("Approved.", "ok"); R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
+    })));
+    root.querySelectorAll(".stk-q-edit").forEach(b => b.addEventListener("click", () => { R.editId = b.dataset.id; R.rejectId = ""; draw(); }));
+    root.querySelectorAll(".stk-q-rej").forEach(b => b.addEventListener("click", () => { R.rejectId = b.dataset.id; R.editId = ""; draw(); const el = root.querySelector("#stk-qr-note"); if (el) el.focus(); }));
+    root.querySelectorAll(".stk-q-cancel").forEach(b => b.addEventListener("click", () => { R.editId = ""; R.rejectId = ""; draw(); }));
+    root.querySelectorAll(".stk-qe-save").forEach(b => b.addEventListener("click", () => run(async () => {
+      const updates = { type: val("#stk-qe-type"), credited: val("#stk-qe-cred"), amount: val("#stk-qe-amt"), reprint: val("#stk-qe-rp") || 0 };
+      if (await review(b.dataset.id, "Approved", { updates: updates, note: val("#stk-qe-note") })) { setMsg("Saved and approved.", "ok"); R.editId = ""; R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
+    })));
+    root.querySelectorAll(".stk-qr-go").forEach(b => b.addEventListener("click", () => run(async () => {
+      const note = val("#stk-qr-note");
+      if (!note) { setMsg("Give a reason for rejecting.", "error"); return; }
+      if (await review(b.dataset.id, "Rejected", { note: note })) { setMsg("Rejected.", "ok"); R.rejectId = ""; R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
+    })));
+    on("#stk-q-okall", "click", () => run(async () => {
+      const ids = R.queue.filter(l => !l.discount).map(l => l.id);
+      let n = 0;
+      for (const id of ids) { if (await review(id, "Approved")) { n++; R.queue = R.queue.filter(l => l.id !== id); } else break; }
+      if (n) setMsg(`Approved ${n} line${n === 1 ? "" : "s"}.`, "ok");
+    }));
+    // report
+    on("#stk-r-month", "change", e => { R.month = e.target.value; R.report = null; R.cancelFor = ""; loadReport(); });
+    on("#stk-r-refresh", "click", loadReport);
+    root.querySelectorAll(".stk-pay").forEach(b => b.addEventListener("click", () => { R.person = b.dataset.person; R.cancelFor = ""; draw(); }));
+    root.querySelectorAll(".stk-r-cancel").forEach(b => b.addEventListener("click", () => { R.cancelFor = b.dataset.p; draw(); }));
+    on("#stk-rc-x", "click", () => { R.cancelFor = ""; draw(); });
+    on("#stk-rc-go", "click", () => run(async () => {
+      const note = val("#stk-rc-note");
+      if (!note) { setMsg("Give a reason for cancelling.", "error"); return; }
+      const res = await api("stickerSetPersonCycle", Object.assign({ month: R.month, person: R.cancelFor, cancelled: true, note: note }, authBody()));
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg(`${R.cancelFor}'s commission is cancelled for this cycle.`, "ok"); R.cancelFor = ""; await loadReport();
+    }));
+    root.querySelectorAll(".stk-r-uncancel").forEach(b => b.addEventListener("click", () => run(async () => {
+      const res = await api("stickerSetPersonCycle", Object.assign({ month: R.month, person: b.dataset.p, cancelled: false, note: "" }, authBody()));
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg(`${b.dataset.p}'s commission is restored.`, "ok"); await loadReport();
+    })));
+    on("#stk-r-close", "click", () => run(async () => {
+      const res = await api("stickerCloseCycle", Object.assign({ month: R.month }, authBody()));
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg(`Cycle closed. Total commission ${rand(res.data.totalCommission)}.`, "ok"); await loadReport();
+    }));
+    on("#stk-r-reopen", "click", () => run(async () => {
+      const res = await api("stickerCloseCycle", Object.assign({ month: R.month, reopen: true }, authBody()));
+      if (!res.ok) { setMsg(res.error, "error"); return; }
+      setMsg("Cycle reopened — figures are live again.", "ok"); await loadReport();
+    }));
+    on("#stk-r-csv", "click", () => {
+      const rep = R.report; if (!rep) return;
+      const rows = [["Sticker commission", cycleLabel(R.month), rep.range.start + " to " + rep.range.end, rep.closed ? "Closed" : "Not closed"], [],
+        ["Person", "New sales incl VAT", "New ex VAT", "Tier", "Tier rate %", "New commission", "Reorders ex VAT", "Reorder commission", "Total commission", "Cancelled"]];
+      rep.people.forEach(p => rows.push([p.name, p.newIncl, p.newEx, p.tier, p.tierRate, p.newCommission, p.reorderEx, p.reorderCommission, p.totalCommission, p.cancelled ? "Yes: " + p.cancelNote : ""]));
+      rows.push(["TOTAL", "", "", "", "", "", "", "", rep.totalCommission, ""], [], ["Lines counted"], ["Paid date", "Job #", "Hike ref", "Customer", "Design", "Type", "Credited", "Amount incl VAT", "Reprint deduction"]);
+      (rep.lines || []).forEach(l => rows.push([l.date, l.jobNo, l.salesRef, l.customer, l.design, l.type, l.credited, l.amount, l.reprint || ""]));
+      downloadCsv(`sticker-commission-${R.month}.csv`, rows);
+    });
+  }
+
   // ---------------------------------------------------------------- styles
   const css = document.createElement("style");
   css.textContent = `
@@ -1028,6 +1268,32 @@
   .stk-sl-btn{margin-top:8px;padding:8px 14px;border-radius:999px;border:2px solid #f0b429;background:#fffaf0;color:#7a4b00;font-weight:700;cursor:pointer}
   .stk-sl-btn:hover{background:#fff1d1}.stk-sl-btn.on{background:#f0b429;color:#1b1b1b}
   .stk-sl-note{background:#fff8e6;border:1px solid #f0c27a;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13px}
+  .stk-root .stk-tabs{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}
+  .stk-root .stk-tab{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-weight:650;cursor:pointer;color:var(--text)}
+  .stk-root .stk-tab.on{background:#0f1e38;color:#fff;border-color:#0f1e38}
+  .stk-root .stk-badge{display:inline-block;min-width:20px;padding:0 6px;border-radius:999px;background:#e0533d;color:#fff;font-size:12px;text-align:center}
+  .stk-root .stk-empty-box{background:#dbf6e7;color:#12633e;border-radius:10px;padding:14px;margin-top:10px;font-weight:600}
+  .stk-root .stk-pill-new{background:#e5efff;color:#1e4f9c}.stk-root .stk-pill-re{background:#f1e8ff;color:#5a2d91}
+  .stk-root .stk-disc-row td{background:#fff8ec}
+  .stk-root .stk-disc{font-size:12px;color:#9f3f08;font-weight:600}
+  .stk-root .stk-sub-row>td{background:var(--surface-soft)}
+  .stk-root .stk-inline{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+  .stk-root .stk-inline label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600}
+  .stk-root .stk-inline input[type=number]{width:120px}
+  .stk-root .stk-inline-btns{display:flex;gap:6px}
+  .stk-root .stk-cycle-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface-soft);border-radius:10px;padding:10px 14px;margin:10px 0}
+  .stk-root .stk-total{font-size:16px}.stk-root .stk-total strong{font-size:22px;margin-left:6px}
+  .stk-root .stk-rep td{white-space:nowrap}
+  .stk-root .stk-cancel-row td{background:#fff1f1}
+  .stk-root .stk-shop-row td{color:var(--muted);background:var(--surface-soft)}
+  .stk-root .stk-lines{margin-top:8px}
+  .stk-root .stk-pay-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0 14px}
+  .stk-root .stk-pay{text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;color:var(--text)}
+  .stk-root .stk-pay:hover{border-color:var(--primary)}
+  .stk-root .stk-pay.on{border:2px solid #0f1e38;box-shadow:0 2px 8px rgba(15,30,56,.12)}
+  .stk-root .stk-pay.cancelled .stk-pay-amt{color:#9e1f1f}
+  .stk-root .stk-pay-name{font-weight:700;font-size:14px}
+  .stk-root .stk-pay-amt{font-size:22px;font-weight:800;margin:2px 0}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
   document.head.appendChild(css);
