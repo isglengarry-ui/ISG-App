@@ -171,7 +171,11 @@
       if (R.view === "review") parts.push(reviewCard());
       else if (R.view === "report") parts.push(reportCard());
       else { parts.push(listCard()); parts.push(adminCard()); }
-    } else parts.push(listCard());
+    } else {
+      if (!R.staffInit) { R.staffInit = true; R.view = "mine"; }
+      parts.push(staffTabs());
+      if (R.view === "mine") parts.push(myCard()); else parts.push(listCard());
+    }
     if (S.editId) parts.push(editModal());
     return parts.join("");
   }
@@ -541,7 +545,12 @@
     if (isAdmin()) {
       bindAdmin4();
       if (R.queue === null && !R.loadingQ && !R.queueErr) setTimeout(loadQueue, 0);
-    } else if (R.view !== "accounts" || R.queue) { R.view = "accounts"; R.queue = null; R.report = null; }
+    } else {
+      if (R.view !== "accounts" && R.view !== "mine") R.view = "accounts";
+      R.queue = null; R.report = null;
+      bindStaff5();
+      if (R.view === "mine" && myPin() && (M.forWho !== me() || (!M.data && !M.loading && !M.err))) { M.data = null; M.err = ""; setTimeout(loadMine, 0); }
+    }
   }
 
   // Lock the staff PIN when the header staff name changes.
@@ -1192,6 +1201,74 @@
     });
   }
 
+
+  // ======================================================================
+  // Step 5: staff "My commission" — their own approved figures per cycle
+  // ======================================================================
+  const M = { month: "", data: null, err: "", loading: false, forWho: "" };
+  async function loadMine() {
+    if (!M.month) M.month = cycleOf(todayStr());
+    M.loading = true; M.forWho = me(); draw();
+    const res = await api("stickerMyMonth", Object.assign({ month: M.month }, authBody()));
+    M.loading = false;
+    if (res.ok) { M.data = res.data; M.err = ""; } else { M.data = null; M.err = res.error || "Could not load your commission"; }
+    draw();
+  }
+  function staffTabs() {
+    const b = (id, label) => `<button type="button" class="stk-tab${R.view === id ? " on" : ""}" data-sview="${id}">${label}</button>`;
+    return `<div class="stk-tabs">${b("mine", "💰 My commission")}${b("accounts", "Sticker accounts")}</div>`;
+  }
+  function myCard() {
+    const cycles = cycleList();
+    if (!M.month) M.month = cycles[0];
+    const d = M.data;
+    let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>My sticker commission</h4>
+      <div class="stk-sub">${esc(me())} · cycles run from the 23rd to the 22nd and are paid with that month's salary</div></div>
+      <div class="stk-row"><select id="stk-m-month">${cycles.map(c => `<option value="${c}"${c === M.month ? " selected" : ""}>${esc(cycleLabel(c))}${c === cycleOf(todayStr()) ? " (current)" : ""}</option>`).join("")}</select>
+      <button type="button" class="stk-btn-light" id="stk-m-refresh">↻</button></div></div>`;
+    if (M.loading && !d) return h + `<p class="stk-sub">Loading…</p></section>`;
+    if (M.err) return h + `<div class="stk-msg stk-msg-error">${esc(M.err)}</div></section>`;
+    if (!d) return h + `</section>`;
+    if (!d.inScheme) return h + `<div class="stk-msg stk-msg-info">You're not part of the sticker commission scheme, so sticker sales you ring up go to <strong>Shop</strong>.</div></section>`;
+    const p = d.summary || {}, t = d.tiers || {};
+    const cancelled = !!p.cancelled;
+    // progress towards next tier (New sales ex VAT)
+    const nextAt = p.tier === 1 ? t.tier2From : p.tier === 2 ? t.tier3From : null;
+    const pct = nextAt ? Math.max(3, Math.min(100, Math.round(100 * (p.newEx || 0) / nextAt))) : 100;
+    h += `<div class="stk-my-hero${cancelled ? " cancelled" : ""}">
+        <div><div class="stk-my-label">${d.closed ? "Final approved commission" : "Approved commission so far"}</div>
+          <div class="stk-my-amt">${rand(p.totalCommission)}</div>
+          <div class="stk-sub">${esc(d.range.start)} → ${esc(d.range.end)} · ${d.closed ? "cycle closed — this is the amount going to payroll" : "keeps growing as your sales are paid and approved"}</div></div>
+        <div class="stk-my-split"><div><span>New sales</span><strong>${rand(p.newCommission)}</strong></div><div><span>Reorders</span><strong>${rand(p.reorderCommission)}</strong></div></div>
+      </div>`;
+    if (cancelled) h += `<div class="stk-msg stk-msg-error">Your commission for this cycle was cancelled: ${esc(p.cancelNote || "")}. Speak to Wesley or Natasché if you have questions.</div>`;
+    h += `<div class="stk-my-tier"><div class="stk-row" style="justify-content:space-between;margin:0"><strong>Tier ${p.tier || 1} · ${p.tierRate || t.rateTier1}% on New sales</strong>
+        <span class="stk-sub">New sales this cycle ${rand(p.newEx)} ex VAT</span></div>
+      <div class="stk-bar"><div style="width:${pct}%"></div></div>
+      <div class="stk-sub">${nextAt ? `Sell <strong>${rand(p.toNextTier)}</strong> more (ex VAT) in New stickers to reach <strong>${p.nextTierRate}%</strong> on <em>all</em> your New sales this cycle.` : `🎉 You're on the top tier — ${t.rateTier3}% on all your New sales this cycle.`}
+        Reorders earn ${t.rateReorder}%.</div>
+      <div class="stk-tierkey"><span${p.tier === 1 ? ' class="on"' : ""}>Up to ${rand(t.tier2From - 1)}: ${t.rateTier1}%</span><span${p.tier === 2 ? ' class="on"' : ""}>${rand(t.tier2From)} – ${rand(t.tier3From - 1)}: ${t.rateTier2}%</span><span${p.tier === 3 ? ' class="on"' : ""}>${rand(t.tier3From)}+: ${t.rateTier3}%</span></div></div>`;
+    const lines = d.lines || [], aw = d.awaiting || [], rj = d.rejected || [];
+    h += `<h4 style="margin:14px 0 4px">Approved sales (${lines.length})</h4>` + (lines.length ? myLines(lines) : `<p class="stk-sub">No approved sales in this cycle yet.</p>`);
+    if (aw.length) h += `<h4 style="margin:14px 0 4px">Waiting for approval (${aw.length})</h4><p class="stk-sub">Paid, but a manager still needs to approve them before they count.</p>` + myLines(aw);
+    if (rj.length) h += `<h4 style="margin:14px 0 4px">Not approved (${rj.length})</h4>` + myLines(rj, true);
+    h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, reprinted, or a discount isn't approved). Only paid, approved in-house vinyl sticker sales count.</div>`;
+    return h + `</section>`;
+  }
+  function myLines(lines, showNote) {
+    return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Customer · design</th><th>Type</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
+      <td class="stk-nowrap">${esc(l.date)}</td><td>${esc(l.jobNo)}</td><td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(l.design)}</div></td>
+      <td>${esc(l.type)}</td><td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+  }
+  function bindStaff5() {
+    root.querySelectorAll("[data-sview]").forEach(b => b.addEventListener("click", () => {
+      R.view = b.dataset.sview; S.msg = "";
+      if (R.view === "mine") loadMine(); else draw();
+    }));
+    on("#stk-m-month", "change", e => { M.month = e.target.value; M.data = null; loadMine(); });
+    on("#stk-m-refresh", "click", loadMine);
+  }
+
   // ---------------------------------------------------------------- styles
   const css = document.createElement("style");
   css.textContent = `
@@ -1287,6 +1364,21 @@
   .stk-root .stk-cancel-row td{background:#fff1f1}
   .stk-root .stk-shop-row td{color:var(--muted);background:var(--surface-soft)}
   .stk-root .stk-lines{margin-top:8px}
+  .stk-root .stk-my-hero{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;background:linear-gradient(135deg,#0f1e38,#22406e);color:#fff;border-radius:14px;padding:18px 20px;margin:10px 0}
+  .stk-root .stk-my-hero .stk-sub{color:#c9d3e6}
+  .stk-root .stk-my-hero.cancelled{background:#6b1f1f}
+  .stk-root .stk-my-label{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:#f0b429;font-weight:700}
+  .stk-root .stk-my-amt{font-size:40px;font-weight:800;line-height:1.1;margin:4px 0}
+  .stk-root .stk-my-split{display:flex;gap:18px}
+  .stk-root .stk-my-split div{display:flex;flex-direction:column;background:rgba(255,255,255,.08);border-radius:10px;padding:8px 14px}
+  .stk-root .stk-my-split span{font-size:12px;color:#c9d3e6}.stk-root .stk-my-split strong{font-size:18px}
+  .stk-root .stk-my-tier{background:var(--surface-soft);border-radius:12px;padding:12px 14px;margin:10px 0}
+  .stk-root .stk-bar{height:12px;background:#e3e8f0;border-radius:999px;overflow:hidden;margin:8px 0}
+  .stk-root .stk-bar div{height:100%;background:linear-gradient(90deg,#f0b429,#e0533d);border-radius:999px}
+  .stk-root .stk-tierkey{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .stk-root .stk-tierkey span{font-size:12px;padding:3px 10px;border-radius:999px;background:#fff;border:1px solid var(--line)}
+  .stk-root .stk-tierkey span.on{background:#0f1e38;color:#fff;border-color:#0f1e38}
+  .stk-root .stk-my-note{margin-top:14px;background:#fff8e6;border:1px solid #f0c27a;border-radius:10px;padding:10px 12px;font-size:13px}
   .stk-root .stk-pay-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0 14px}
   .stk-root .stk-pay{text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;color:var(--text)}
   .stk-root .stk-pay:hover{border-color:var(--primary)}
