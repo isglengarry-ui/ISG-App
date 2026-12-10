@@ -808,6 +808,18 @@
 
   // After the job is created, save the sticker lines against its Job # and show the ring-up.
   const origFetch = window.fetch;
+  // "Create Job" never loads forever: after 60 s without a reply it stops and tells staff to check first.
+  const CREATE_TIMEOUT_MS = 60000;
+  function createTimeout(opts, p) {
+    if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        reject(new Error("No reply from the server after 60 seconds. The job MAY still have been created — search for the customer on the Staff Board before trying again, so you don't create it twice."));
+        toast("Create Job took too long — check the Staff Board before trying again.", "error");
+      }, CREATE_TIMEOUT_MS);
+      p.then(r => { clearTimeout(t); resolve(r); }, e => { clearTimeout(t); reject(e); });
+    });
+  }
   window.fetch = function (url, opts) {
     try { // School Labels are always printed on matt vinyl
       if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1 && opts.body.indexOf(SL_NAME) !== -1) {
@@ -819,7 +831,7 @@
         }
       }
     } catch (_e) { /* ignore */ }
-    const p = origFetch.apply(this, arguments);
+    const p = createTimeout(opts, origFetch.apply(this, arguments));
     let body = null;
     try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
     if (!body || body.action !== "createJob" || !I.pending || !vinylHost() || Date.now() - I.pending.at > 120000) { if (body && body.action === "createJob") I.pending = null; return p; }
