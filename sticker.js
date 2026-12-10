@@ -5,6 +5,7 @@
  * Step 2: Sticker Accounts (search / add / admin edit / import / export / PINs)
  * Step 3: sticker box in Job Intake (Vinyl Stickers) + ring-up after Create Job
  * Step 4: admin Review queue + Commission report (cycles, cancel, close, CSV)
+ * Job safety: Job Detail saves only send changed fields; Order # links both jobs
  * School Labels: quick button in intake, artwork auto-filled, shows in Mimaki Queue
  * ========================================================================== */
 (function () {
@@ -809,6 +810,148 @@
   // After the job is created, save the sticker lines against its Job # and show the ring-up.
   const origFetch = window.fetch;
   // "Create Job" never loads forever: after 60 s without a reply it stops and tells staff to check first.
+
+  // ======================================================================
+  // Job safety: (1) Job Detail "Save" only sends fields the person actually
+  // changed, so an old screen can't put back yesterday's status / payment /
+  // Hike ref; an explicitly chosen status is saved last so the automatic
+  // status rules can't override it. (2) Order # links both jobs, so the
+  // order badge shows on the cards.
+  // ======================================================================
+  const JD_FIELDS = [
+    // [update keys, selector, how to read]
+    [["systemStatus"], "#jd-status"],
+    [["promisedDueDate"], "#jd-promised"],
+    [["customerApproved"], "#jd-approved", "checked"],
+    [["notes"], "#jd-notes"],
+    [["Job Value (R)", "value"], "#jd-job-value", "num"],
+    [["customerPhone", "Customer Phone"], "#jd-customer-phone", "trim"],
+    [["customerEmail", "Customer Email"], "#jd-customer-email", "trim"],
+    [["orderGroup", "Order #"], "#jd-order-group", "trim"],
+    [["paymentStatus"], "#jd-payment"],
+    [["staff", "Staff Responsible"], "#jd-staff"],
+    [["Hike Quote / Sale Reference", "Return Sales Reference No."], "#jd-sales-ref", "trim"],
+    [["paymentMethod", "Payment Method"], "#jd-payment-method"],
+    [["communicationStatus"], "#jd-comm"],
+    [["customerNotified"], "#jd-notified-risk,#jd-notified-ready"],
+  ];
+  const readEl = (el, how) => !el ? undefined : how === "checked" ? !!el.checked : how === "num" ? (parseFloat(el.value) || 0) : how === "trim" ? String(el.value || "").trim() : String(el.value == null ? "" : el.value);
+  const sameVal = (a, b) => (typeof a === "number" || typeof b === "number") ? Number(a || 0) === Number(b || 0) : (typeof a === "boolean" || typeof b === "boolean") ? !!a === !!b : String(a == null ? "" : a) === String(b == null ? "" : b);
+  let JD = null; // baseline of the open Job Detail screen
+  function snapJobDetail() {
+    const save = document.getElementById("jd-save");
+    if (!save) { JD = null; return; }
+    if (JD && JD.el === save) return;
+    const vals = {};
+    JD_FIELDS.forEach(([keys, sel, how]) => { vals[keys[0]] = readEl(document.querySelector(sel), how); });
+    const specs = Array.from(document.querySelectorAll('[id^="jd-spec-"], #jd-specs-text')).map(e => e.id + "=" + e.value).join("|");
+    JD = { el: save, jobNo: String(state.selectedJobNo || ""), vals: vals, specs: specs };
+  }
+  new MutationObserver(snapJobDetail).observe(document.getElementById("app") || document.body, { childList: true, subtree: true });
+
+  const RECALC_KEYS = ["paymentStatus", "customerApproved", "artworkLink", "Artwork Link", "Artwork Upload Link", "artworkSource", "Artwork Source"];
+  function stripUnchanged(jobNo, u) {
+    // (the app redraws the screen just before it sends, so JD is the screen as it was when opened)
+    if (!JD || JD.jobNo !== jobNo) return { u: u, stripped: [] };
+    if (!("systemStatus" in u && "promisedDueDate" in u && "customerApproved" in u)) return { u: u, stripped: [] }; // not the Job Detail Save
+    const out = Object.assign({}, u), stripped = [];
+    JD_FIELDS.forEach(([keys]) => {
+      const base = JD.vals[keys[0]];
+      if (base === undefined) return;
+      const k = keys.find(x => x in out);
+      if (k === undefined) return;
+      if (sameVal(out[k], base)) { keys.forEach(x => { delete out[x]; }); stripped.push(keys[0]); }
+    });
+    const specsNow = Array.from(document.querySelectorAll('[id^="jd-spec-"], #jd-specs-text')).map(e => e.id + "=" + e.value).join("|");
+    if (specsNow === JD.specs && ("specs" in out)) { delete out.specs; delete out["Specs (All Products)"]; stripped.push("specs"); }
+    return { u: out, stripped: stripped };
+  }
+  function normOrder(v) {
+    v = String(v || "").trim();
+    if (!v) return "";
+    const m = v.match(/^(?:isg[-\s]?)?0*(\d{1,6})$/i);
+    if (m) { const cand = "ISG-" + m[1].padStart(6, "0"); if ((state.jobs || []).some(j => j.jobNo === cand || j.orderGroup === cand)) return cand; }
+    const hit = (state.jobs || []).find(j => String(j.jobNo).toLowerCase() === v.toLowerCase() || String(j.orderGroup || "").toLowerCase() === v.toLowerCase());
+    return hit ? (String(hit.jobNo).toLowerCase() === v.toLowerCase() ? hit.jobNo : hit.orderGroup) : v;
+  }
+  async function postJob(body) {
+    const r = await origFetch(API.baseUrl, { method: "POST", body: JSON.stringify(body) });
+    return r;
+  }
+  // When a job is linked to order G and G is another job's Job #, give that job the same Order # too.
+  async function linkOrderPartner(group, fromJobNo) {
+    if (!group) return;
+    const anchor = (state.jobs || []).find(j => j.jobNo === group && j.jobNo !== fromJobNo);
+    if (!anchor || anchor.orderGroup === group) { try { render(); } catch (_e) { /* ignore */ } return; }
+    try {
+      const r = await postJob({ action: "updateJob", key: API.key, fastWrite: true, jobNo: anchor.jobNo, updates: { orderGroup: group, "Order #": group } });
+      const out = await r.json();
+      if (out && out.ok) {
+        const idx = state.jobs.findIndex(j => j.jobNo === anchor.jobNo);
+        if (idx >= 0) state.jobs[idx] = Object.assign({}, state.jobs[idx], { orderGroup: group });
+        toast(`Linked ${anchor.jobNo} and ${fromJobNo || "the new job"} as order ${group}`, "info");
+        render();
+      }
+    } catch (_e) { /* ignore — the normal refresh will show it */ }
+  }
+  function fixPendingSave(jobNo, sent) {
+    setTimeout(() => {
+      try {
+        const store = JSON.parse(localStorage.getItem("isg_pending_saves_v1") || "{}");
+        if (store[jobNo]) { if (Object.keys(sent).length) store[jobNo].updates = sent; else delete store[jobNo]; localStorage.setItem("isg_pending_saves_v1", JSON.stringify(store)); }
+        if (state.recentSaves && state.recentSaves[jobNo]) state.recentSaves[jobNo].updates = sent;
+        if ("orderGroup" in sent) {
+          const idx = state.jobs.findIndex(j => j.jobNo === jobNo);
+          if (idx >= 0) { state.jobs[idx] = Object.assign({}, state.jobs[idx], { orderGroup: sent.orderGroup }); render(); }
+        }
+      } catch (_e) { /* ignore */ }
+      try { scheduleSilentRefresh_(1500); } catch (_e) { /* ignore */ }
+    }, 400);
+  }
+  // Saves the browser remembered "just in case" only matter for a few minutes; older ones
+  // used to be re-shown (and re-sent) for 24 h, which made changes appear to jump back.
+  function prunePendingSaves() {
+    try {
+      const store = JSON.parse(localStorage.getItem("isg_pending_saves_v1") || "{}");
+      let changed = false;
+      Object.keys(store).forEach(k => { if (!store[k] || Date.now() - Number(store[k].ts || 0) > 10 * 60 * 1000) { delete store[k]; changed = true; } });
+      if (changed) localStorage.setItem("isg_pending_saves_v1", JSON.stringify(store));
+    } catch (_e) { /* ignore */ }
+  }
+  prunePendingSaves();
+  setInterval(prunePendingSaves, 60000);
+
+  async function guardedUpdate(body) {
+    const jobNo = String(body.jobNo || "");
+    const r = stripUnchanged(jobNo, body.updates || {});
+    let u = r.u;
+    if ("orderGroup" in u || "Order #" in u) {
+      const g = normOrder(u.orderGroup !== undefined ? u.orderGroup : u["Order #"]);
+      u.orderGroup = g; u["Order #"] = g;
+    }
+    const send = upd => postJob(Object.assign({}, body, { updates: upd }));
+    let res;
+    const hasStatus = "systemStatus" in u;
+    const needsSplit = hasStatus && RECALC_KEYS.some(k => k in u);
+    if (needsSplit) {
+      const first = Object.assign({}, u); delete first.systemStatus;
+      const r1 = await send(first);
+      const o1 = await r1.clone().json().catch(() => null);
+      if (!o1 || !o1.ok) return r1;
+      res = await send({ systemStatus: u.systemStatus });
+    } else if (!Object.keys(u).length) {
+      res = new Response(JSON.stringify({ ok: false, error: "No valid update fields provided" }), { headers: { "Content-Type": "application/json" } });
+    } else {
+      res = await send(u);
+    }
+    const out = await res.clone().json().catch(() => null);
+    if (out && out.ok) {
+      if (r.stripped.length || "orderGroup" in u) fixPendingSave(jobNo, u);
+      if (u.orderGroup) linkOrderPartner(u.orderGroup, jobNo);
+    }
+    return res;
+  }
+
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
     if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
@@ -821,6 +964,12 @@
     });
   }
   window.fetch = function (url, opts) {
+    try { // Job Detail saves go through the safety checks above
+      if (opts && typeof opts.body === "string" && opts.body.indexOf('"updateJob"') !== -1) {
+        const ub = JSON.parse(opts.body);
+        if (ub && ub.action === "updateJob" && ub.updates) return guardedUpdate(ub);
+      }
+    } catch (_e) { /* fall through to the normal request */ }
     try { // School Labels are always printed on matt vinyl
       if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1 && opts.body.indexOf(SL_NAME) !== -1) {
         const b = JSON.parse(opts.body), j = b.job || {};
@@ -834,6 +983,14 @@
     const p = createTimeout(opts, origFetch.apply(this, arguments));
     let body = null;
     try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
+    if (body && body.action === "createJob" && body.job && body.job.orderGroup) {
+      const g = String(body.job.orderGroup);
+      p.then(r => r.clone().json()).then(out => {
+        if (!out || !out.ok) return;
+        const d = out.data || {};
+        setTimeout(() => linkOrderPartner(g, d["Job #"] || d.jobNo || ""), 800);
+      }).catch(() => { /* ignore */ });
+    }
     if (!body || body.action !== "createJob" || !I.pending || !vinylHost() || Date.now() - I.pending.at > 120000) { if (body && body.action === "createJob") I.pending = null; return p; }
     const pending = I.pending; I.pending = null;
     p.then(r => r.clone().json()).then(out => {
