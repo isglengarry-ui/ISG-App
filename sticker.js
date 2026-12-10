@@ -918,6 +918,9 @@
       if (out && out.ok) {
         const idx = state.jobs.findIndex(j => j.jobNo === anchor.jobNo);
         if (idx >= 0) state.jobs[idx] = Object.assign({}, state.jobs[idx], { orderGroup: group });
+        // keep it on screen while the server's short-lived copy catches up
+        try { state.recentSaves[anchor.jobNo] = { updates: { orderGroup: group }, ts: Date.now() }; } catch (_e) { /* ignore */ }
+        try { scheduleSilentRefresh_(30000); } catch (_e) { /* ignore */ }
         toast(`Linked ${anchor.jobNo} and ${fromJobNo || "the new job"} as order ${group}`, "info");
         render();
       }
@@ -934,7 +937,8 @@
           if (idx >= 0) { state.jobs[idx] = Object.assign({}, state.jobs[idx], { orderGroup: sent.orderGroup }); render(); }
         }
       } catch (_e) { /* ignore */ }
-      try { scheduleSilentRefresh_(1500); } catch (_e) { /* ignore */ }
+      // The server keeps a ~25 s copy of the job list, so wait it out before re-reading.
+      try { scheduleSilentRefresh_(30000); } catch (_e) { /* ignore */ }
     }, 400);
   }
   // Saves the browser remembered "just in case" only matter for a few minutes; older ones
