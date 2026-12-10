@@ -841,12 +841,39 @@
   function snapJobDetail() {
     const save = document.getElementById("jd-save");
     if (!save) { JD = null; return; }
-    if (JD && JD.el === save) return;
+    const cur = String(state.selectedJobNo || "");
+    if (JD && JD.jobNo === cur && !JD.reset) { JD.el = save; return; } // same job redrawn — keep the "as opened" baseline
+
     const vals = {};
     JD_FIELDS.forEach(([keys, sel, how]) => { vals[keys[0]] = readEl(document.querySelector(sel), how); });
     const specs = Array.from(document.querySelectorAll('[id^="jd-spec-"], #jd-specs-text')).map(e => e.id + "=" + e.value).join("|");
-    JD = { el: save, jobNo: String(state.selectedJobNo || ""), vals: vals, specs: specs };
+    JD = { el: save, jobNo: cur, vals: vals, specs: specs };
+    if (DIRTY.jobNo !== cur) DIRTY = { jobNo: cur, ids: {} };
   }
+  // Remember what the person typed so a background refresh can't wipe it before they press Save.
+  let DIRTY = { jobNo: "", ids: {} };
+  const trackDirty = e => {
+    const el = e.target;
+    if (!el || !el.id || el.id.indexOf("jd-") !== 0 || !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || el.type === "file") return;
+    const cur = String(state.selectedJobNo || "");
+    if (DIRTY.jobNo !== cur) DIRTY = { jobNo: cur, ids: {} };
+    DIRTY.ids[el.id] = el.type === "checkbox" ? { checked: el.checked } : { value: el.value };
+  };
+  document.addEventListener("input", trackDirty, true);
+  document.addEventListener("change", trackDirty, true);
+  const renderBeforeJobSafe = render;
+  render = function () {
+    renderBeforeJobSafe.apply(this, arguments);
+    try {
+      if (state.tab !== "job_detail" || state.saving || DIRTY.jobNo !== String(state.selectedJobNo || "")) return;
+      Object.keys(DIRTY.ids).forEach(id => {
+        const el = document.getElementById(id); if (!el) return;
+        const d = DIRTY.ids[id];
+        if ("checked" in d) el.checked = d.checked; else if (el.value !== d.value) el.value = d.value;
+        if (id === "jd-payment") { const row = document.getElementById("jd-payment-method-row"); if (row) row.style.display = d.value === "Paid" ? "" : "none"; }
+      });
+    } catch (_e) { /* ignore */ }
+  };
   new MutationObserver(snapJobDetail).observe(document.getElementById("app") || document.body, { childList: true, subtree: true });
 
   const RECALC_KEYS = ["paymentStatus", "customerApproved", "artworkLink", "Artwork Link", "Artwork Upload Link", "artworkSource", "Artwork Source"];
@@ -860,7 +887,9 @@
       if (base === undefined) return;
       const k = keys.find(x => x in out);
       if (k === undefined) return;
-      if (sameVal(out[k], base)) { keys.forEach(x => { delete out[x]; }); stripped.push(keys[0]); }
+      const sel = JD_FIELDS.find(f => f[0] === keys)[1].split(",").map(x => x.trim().slice(1));
+      const touched = DIRTY.jobNo === jobNo && sel.some(id => id in DIRTY.ids);
+      if (!touched && sameVal(out[k], base)) { keys.forEach(x => { delete out[x]; }); stripped.push(keys[0]); }
     });
     const specsNow = Array.from(document.querySelectorAll('[id^="jd-spec-"], #jd-specs-text')).map(e => e.id + "=" + e.value).join("|");
     if (specsNow === JD.specs && ("specs" in out)) { delete out.specs; delete out["Specs (All Products)"]; stripped.push("specs"); }
@@ -946,6 +975,8 @@
     }
     const out = await res.clone().json().catch(() => null);
     if (out && out.ok) {
+      if (DIRTY.jobNo === jobNo) DIRTY = { jobNo: jobNo, ids: {} };
+      if (JD && JD.jobNo === jobNo) JD.reset = true;
       if (r.stripped.length || "orderGroup" in u) fixPendingSave(jobNo, u);
       if (u.orderGroup) linkOrderPartner(u.orderGroup, jobNo);
     }
