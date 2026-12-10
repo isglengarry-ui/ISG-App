@@ -6,6 +6,7 @@
  * Step 3: sticker box in Job Intake (Vinyl Stickers) + ring-up after Create Job
  * Step 4: admin Review queue + Commission report (cycles, cancel, close, CSV)
  * Job safety: Job Detail saves only send changed fields; Order # links both jobs
+ * Artwork safety: intake files always uploaded + linked (even when the order-grouping question appears)
  * School Labels: quick button in intake, artwork auto-filled, shows in Mimaki Queue
  * ========================================================================== */
 (function () {
@@ -987,6 +988,52 @@
     return res;
   }
 
+
+  // ======================================================================
+  // Artwork safety: a file attached in Job Intake is ALWAYS uploaded and
+  // linked to the new job — before, it was silently skipped whenever the
+  // "group into one order?" question popped up. Duplicate uploads of the
+  // same file are merged, and the page warns before closing mid-upload.
+  // ======================================================================
+  const ART = { inflight: {}, active: 0 };
+  window.addEventListener("beforeunload", e => { if (ART.active > 0) { e.preventDefault(); e.returnValue = "Artwork is still uploading."; return e.returnValue; } });
+  function dedupeUpload(body) {
+    const key = String(body.fileName || "") + "|" + String((body.contentBase64 || "").length) + "|" + String(body.contentBase64 || "").slice(-64);
+    const hit = ART.inflight[key];
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.p.then(t => new Response(t, { headers: { "Content-Type": "application/json" } }));
+    const p = origFetch(API.baseUrl, { method: "POST", body: JSON.stringify(body) }).then(r => r.text());
+    ART.inflight[key] = { at: Date.now(), p: p };
+    p.then(t => { try { if (!JSON.parse(t).ok) delete ART.inflight[key]; } catch (_e) { delete ART.inflight[key]; } }, () => { delete ART.inflight[key]; });
+    return p.then(t => new Response(t, { headers: { "Content-Type": "application/json" } }));
+  }
+  async function ensureIntakeArtwork(jobNo, file, customer) {
+    if (!jobNo || !file || typeof uploadArtworkFile_ !== "function") return;
+    ART.active++;
+    toast(`Uploading artwork for ${jobNo}… please keep this page open.`, "info");
+    try {
+      let url = "", lastErr = "";
+      for (let attempt = 1; attempt <= 3 && !url; attempt++) {
+        try { url = await uploadArtworkFile_(file, customer || ""); } catch (e) { lastErr = String(e && e.message ? e.message : e); await new Promise(r => setTimeout(r, 1500 * attempt)); }
+      }
+      if (!url) { toast(`⚠ ${jobNo}: artwork did NOT upload (${lastErr || "no link returned"}). Open the job and use Upload Replacement.`, "error"); return; }
+      const upd = { artworkLink: url, "Artwork Upload Link": url, artworkSource: "Customer supplied now", "Artwork Source": "Customer supplied now" };
+      let saved = false;
+      for (let attempt = 1; attempt <= 3 && !saved; attempt++) {
+        try {
+          const r = await origFetch(API.baseUrl, { method: "POST", body: JSON.stringify({ action: "updateJob", key: API.key, fastWrite: true, jobNo: jobNo, updates: upd }) });
+          const out = await r.json(); saved = !!(out && out.ok);
+        } catch (_e) { /* retry */ }
+        if (!saved) await new Promise(r => setTimeout(r, 1500 * attempt));
+      }
+      if (!saved) { toast(`⚠ ${jobNo}: artwork uploaded but the link didn't save. Open the job and use Upload Replacement.`, "error"); return; }
+      const idx = state.jobs.findIndex(j => j.jobNo === jobNo);
+      if (idx >= 0) state.jobs[idx] = Object.assign({}, state.jobs[idx], { artworkLink: url, artworkSource: "Customer supplied now" });
+      try { state.recentSaves[jobNo] = { updates: { artworkLink: url, artworkSource: "Customer supplied now" }, ts: Date.now() }; } catch (_e) { /* ignore */ }
+      toast(`✅ Artwork linked to ${jobNo}.`, "info");
+      try { render(); } catch (_e) { /* ignore */ }
+    } finally { ART.active--; }
+  }
+
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
     if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
@@ -999,6 +1046,12 @@
     });
   }
   window.fetch = function (url, opts) {
+    try { // the same artwork file is only uploaded once
+      if (opts && typeof opts.body === "string" && opts.body.indexOf('"uploadArtwork"') !== -1) {
+        const ab = JSON.parse(opts.body);
+        if (ab && ab.action === "uploadArtwork") return dedupeUpload(ab);
+      }
+    } catch (_e) { /* fall through */ }
     try { // Job Detail saves go through the safety checks above
       if (opts && typeof opts.body === "string" && opts.body.indexOf('"updateJob"') !== -1) {
         const ub = JSON.parse(opts.body);
@@ -1018,6 +1071,18 @@
     const p = createTimeout(opts, origFetch.apply(this, arguments));
     let body = null;
     try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
+    if (body && body.action === "createJob") {
+      const fileEl = document.getElementById("ji-artwork-file");
+      const file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+      if (file && !String((body.job && body.job.artworkLink) || "").trim()) {
+        p.then(r => r.clone().json()).then(out => {
+          if (!out || !out.ok) return;
+          const d = out.data || {};
+          const no = d["Job #"] || d.jobNo || (typeof toLocalJob === "function" ? toLocalJob(d).jobNo : "");
+          ensureIntakeArtwork(no, file, body.job && body.job.customer);
+        }).catch(() => { /* app shows its own error */ });
+      }
+    }
     if (body && body.action === "createJob" && body.job && body.job.orderGroup) {
       const g = String(body.job.orderGroup);
       p.then(r => r.clone().json()).then(out => {
