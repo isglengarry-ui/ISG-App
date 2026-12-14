@@ -7,6 +7,7 @@
  * Step 4: admin Review queue + Commission report (cycles, cancel, close, CSV)
  * Job safety: Job Detail saves only send changed fields; Order # links both jobs
  * Artwork safety: intake files always uploaded + linked (even when the order-grouping question appears)
+ * Multiple artwork files per job (any type), listed everywhere artwork is opened
  * School Labels: quick button in intake, artwork auto-filled, shows in Mimaki Queue
  * ========================================================================== */
 (function () {
@@ -959,6 +960,11 @@
     const jobNo = String(body.jobNo || "");
     const r = stripUnchanged(jobNo, body.updates || {});
     let u = r.u;
+    const multi = ART.joined[jobNo];
+    const newLink = u.artworkLink !== undefined ? u.artworkLink : u["Artwork Upload Link"];
+    if (multi && newLink && newLink !== multi && splitLinks(multi).indexOf(String(newLink).trim()) !== -1) {
+      u.artworkLink = multi; u["Artwork Upload Link"] = multi; if ("Artwork Link" in u) u["Artwork Link"] = multi;
+    }
     if ("orderGroup" in u || "Order #" in u) {
       const g = normOrder(u.orderGroup !== undefined ? u.orderGroup : u["Order #"]);
       u.orderGroup = g; u["Order #"] = g;
@@ -995,7 +1001,7 @@
   // "group into one order?" question popped up. Duplicate uploads of the
   // same file are merged, and the page warns before closing mid-upload.
   // ======================================================================
-  const ART = { inflight: {}, active: 0 };
+  const ART = { inflight: {}, active: 0, joined: {} };
   window.addEventListener("beforeunload", e => { if (ART.active > 0) { e.preventDefault(); e.returnValue = "Artwork is still uploading."; return e.returnValue; } });
   function dedupeUpload(body) {
     const key = String(body.fileName || "") + "|" + String((body.contentBase64 || "").length) + "|" + String(body.contentBase64 || "").slice(-64);
@@ -1006,33 +1012,162 @@
     p.then(t => { try { if (!JSON.parse(t).ok) delete ART.inflight[key]; } catch (_e) { delete ART.inflight[key]; } }, () => { delete ART.inflight[key]; });
     return p.then(t => new Response(t, { headers: { "Content-Type": "application/json" } }));
   }
-  async function ensureIntakeArtwork(jobNo, file, customer) {
-    if (!jobNo || !file || typeof uploadArtworkFile_ !== "function") return;
+  async function ensureIntakeArtwork(jobNo, files, customer, typedLink) {
+    if (!jobNo || !files || !files.length || typeof uploadArtworkFile_ !== "function") return;
     ART.active++;
-    toast(`Uploading artwork for ${jobNo}… please keep this page open.`, "info");
+    toast(`Uploading ${files.length} artwork file${files.length === 1 ? "" : "s"} for ${jobNo}… please keep this page open.`, "info");
     try {
-      let url = "", lastErr = "";
-      for (let attempt = 1; attempt <= 3 && !url; attempt++) {
-        try { url = await uploadArtworkFile_(file, customer || ""); } catch (e) { lastErr = String(e && e.message ? e.message : e); await new Promise(r => setTimeout(r, 1500 * attempt)); }
-      }
-      if (!url) { toast(`⚠ ${jobNo}: artwork did NOT upload (${lastErr || "no link returned"}). Open the job and use Upload Replacement.`, "error"); return; }
-      const upd = { artworkLink: url, "Artwork Upload Link": url, artworkSource: "Customer supplied now", "Artwork Source": "Customer supplied now" };
-      let saved = false;
-      for (let attempt = 1; attempt <= 3 && !saved; attempt++) {
-        try {
-          const r = await origFetch(API.baseUrl, { method: "POST", body: JSON.stringify({ action: "updateJob", key: API.key, fastWrite: true, jobNo: jobNo, updates: upd }) });
-          const out = await r.json(); saved = !!(out && out.ok);
-        } catch (_e) { /* retry */ }
-        if (!saved) await new Promise(r => setTimeout(r, 1500 * attempt));
-      }
+      let urls;
+      try { urls = await uploadMany(files, customer); }
+      catch (err) { toast(`⚠ ${jobNo}: artwork did NOT upload (${String(err && err.message ? err.message : err)}). Open the job and use Upload Replacement.`, "error"); return; }
+      const joined = joinLinks(splitLinks(typedLink).concat(urls));
+      const saved = await saveArtworkLinks(jobNo, joined);
       if (!saved) { toast(`⚠ ${jobNo}: artwork uploaded but the link didn't save. Open the job and use Upload Replacement.`, "error"); return; }
-      const idx = state.jobs.findIndex(j => j.jobNo === jobNo);
-      if (idx >= 0) state.jobs[idx] = Object.assign({}, state.jobs[idx], { artworkLink: url, artworkSource: "Customer supplied now" });
-      try { state.recentSaves[jobNo] = { updates: { artworkLink: url, artworkSource: "Customer supplied now" }, ts: Date.now() }; } catch (_e) { /* ignore */ }
-      toast(`✅ Artwork linked to ${jobNo}.`, "info");
+      toast(`✅ ${urls.length} artwork file${urls.length === 1 ? "" : "s"} linked to ${jobNo}.`, "info");
       try { render(); } catch (_e) { /* ignore */ }
     } finally { ART.active--; }
   }
+
+
+  // ======================================================================
+  // Multiple artwork files per job (any type: PDF, PNG, JPG, AI…). Links are
+  // stored one per line in the job's artwork link field; every "View/Open
+  // Artwork" spot lists all of them.
+  // ======================================================================
+  const splitLinks = v => String(v || "").split(/\s*[\r\n]+\s*|\s+(?=https?:\/\/)/).map(s => s.trim()).filter(Boolean);
+  const joinLinks = arr => Array.from(new Set(arr.filter(Boolean))).join("\n");
+  const fileLabel = (u, i) => {
+    const m = String(u).match(/\.(pdf|png|jpe?g|ai|eps|svg|psd|tiff?|webp|heic|gif)(\?|$)/i);
+    return `Design ${i + 1}${m ? " (" + m[1].toUpperCase() + ")" : ""}`;
+  };
+  if (typeof normalizeUrl_ === "function") {
+    const origNormalize = normalizeUrl_;
+    window.normalizeUrl_ = function (u) { const l = splitLinks(u); return origNormalize(l.length > 1 ? l[0] : u); };
+  }
+  if (typeof renderArtworkCurrentHtml_ === "function") {
+    const origArtHtml = renderArtworkCurrentHtml_;
+    window.renderArtworkCurrentHtml_ = function (url) {
+      const links = splitLinks(url);
+      if (links.length <= 1) return origArtHtml(url);
+      return `<div class="stk-art-list"><strong>${links.length} artwork files</strong>${links.map((l, i) =>
+        `<div class="stk-art-item"><a href="${esc(window.normalizeUrl_(l))}" target="_blank" rel="noopener noreferrer">📎 Open ${fileLabel(l, i)}</a>
+         <button type="button" class="stk-btn-link stk-art-del" data-i="${i}" title="Remove this file from the job">✕</button></div>`).join("")}</div>`;
+    };
+  }
+  const jobByFirstLink = href => (state.jobs || []).find(j => { const l = splitLinks(j.artworkLink); return l.length > 1 && window.normalizeUrl_(l[0]) === href; });
+  function showArtChooser(job) {
+    const links = splitLinks(job.artworkLink);
+    const m = document.createElement("div");
+    m.className = "modal-overlay stk-modal"; m.style.zIndex = "10060";
+    m.innerHTML = `<div class="modal-card" style="max-width:420px;width:92vw"><div class="modal-title">Artwork — ${esc(job.jobNo)}</div>
+      ${links.map((l, i) => `<div style="margin:8px 0"><a class="panel-artwork-btn" style="display:inline-block" href="${esc(window.normalizeUrl_(l))}" target="_blank" rel="noopener noreferrer">📎 Open ${fileLabel(l, i)}</a></div>`).join("")}
+      <div class="stk-row" style="justify-content:flex-end"><button type="button" class="btn-primary" id="stk-art-close">Close</button></div></div>`;
+    document.body.appendChild(m);
+    m.querySelector("#stk-art-close").onclick = () => m.remove();
+    m.addEventListener("click", e => { if (e.target === m) m.remove(); });
+  }
+  // Panel "View Artwork" buttons → one button per file
+  function expandArtButtons() {
+    document.querySelectorAll("a.panel-artwork-btn:not([data-stk-multi])").forEach(a => {
+      a.dataset.stkMulti = "1";
+      const job = jobByFirstLink(a.getAttribute("href"));
+      if (!job) return;
+      const links = splitLinks(job.artworkLink);
+      const wrap = document.createElement("span");
+      wrap.className = "stk-art-btns";
+      wrap.innerHTML = links.map((l, i) => `<a href="${esc(window.normalizeUrl_(l))}" target="_blank" rel="noopener noreferrer" class="panel-artwork-btn" data-stk-multi="1">View ${fileLabel(l, i)}</a>`).join(" ");
+      a.replaceWith(wrap);
+    });
+    ["ji-artwork-file", "jd-artwork-file"].forEach(id => { const el = document.getElementById(id); if (el && !el.multiple) el.multiple = true; });
+    const rep = document.getElementById("jd-artwork-replace");
+    if (rep && !document.getElementById("stk-art-add")) {
+      const b = document.createElement("button");
+      b.type = "button"; b.id = "stk-art-add"; b.textContent = "➕ Add to existing artwork";
+      b.title = "Upload the chosen file(s) and keep the artwork already on this job";
+      rep.insertAdjacentElement("afterend", b);
+      rep.title = "Upload the chosen file(s) and replace the artwork on this job";
+    }
+  }
+  new MutationObserver(expandArtButtons).observe(document.body, { childList: true, subtree: true });
+
+  // Mimaki queue "Open Artwork" → chooser when there are several files
+  document.addEventListener("click", e => {
+    const btn = e.target.closest && e.target.closest(".vq-open-art");
+    if (!btn) return;
+    const tr = btn.closest("tr"); const m = tr && tr.innerText.match(/ISG-\d{6}/);
+    const job = m && (state.jobs || []).find(j => j.jobNo === m[0]);
+    if (job && splitLinks(job.artworkLink).length > 1) { e.preventDefault(); e.stopImmediatePropagation(); showArtChooser(job); }
+  }, true);
+
+  async function uploadMany(files, customer, onStep) {
+    const urls = [];
+    for (let i = 0; i < files.length; i++) {
+      if (onStep) onStep(i + 1, files.length, files[i].name);
+      let url = "", lastErr = "";
+      for (let attempt = 1; attempt <= 3 && !url; attempt++) {
+        try { url = await uploadArtworkFile_(files[i], customer || ""); } catch (e) { lastErr = String(e && e.message ? e.message : e); await new Promise(r => setTimeout(r, 1500 * attempt)); }
+      }
+      if (!url) throw new Error(`${files[i].name}: ${lastErr || "no link returned"}`);
+      urls.push(url);
+    }
+    return urls;
+  }
+  async function saveArtworkLinks(jobNo, joined) {
+    ART.joined[jobNo] = joined;
+    const upd = { artworkLink: joined, "Artwork Upload Link": joined, artworkSource: "Customer supplied now", "Artwork Source": "Customer supplied now" };
+    if (!joined) { delete upd.artworkSource; delete upd["Artwork Source"]; upd.clearArtworkLink = true; }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const r = await origFetch(API.baseUrl, { method: "POST", body: JSON.stringify({ action: "updateJob", key: API.key, fastWrite: true, jobNo: jobNo, updates: upd }) });
+        const out = await r.json();
+        if (out && out.ok) {
+          const idx = state.jobs.findIndex(j => j.jobNo === jobNo);
+          if (idx >= 0) state.jobs[idx] = Object.assign({}, state.jobs[idx], { artworkLink: joined }, joined ? { artworkSource: "Customer supplied now" } : {});
+          try { state.recentSaves[jobNo] = { updates: { artworkLink: joined }, ts: Date.now() }; } catch (_e) { /* ignore */ }
+          return true;
+        }
+      } catch (_e) { /* retry */ }
+      await new Promise(r => setTimeout(r, 1500 * attempt));
+    }
+    return false;
+  }
+  // Job Detail: "Upload Replacement" (replace all) and "Add to existing artwork" (append)
+  document.addEventListener("click", async e => {
+    const t = e.target;
+    const isRep = t && t.id === "jd-artwork-replace", isAdd = t && t.id === "stk-art-add", del = t && t.classList && t.classList.contains("stk-art-del");
+    if (!isRep && !isAdd && !del) return;
+    const jobNo = String(state.selectedJobNo || "");
+    const job = (state.jobs || []).find(j => j.jobNo === jobNo);
+    if (!job) return;
+    const msgEl = document.getElementById("jd-artwork-msg");
+    const say = s => { if (msgEl) msgEl.textContent = s; };
+    if (del) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const links = splitLinks(job.artworkLink);
+      const i = Number(t.dataset.i);
+      if (!window.confirm(`Remove ${fileLabel(links[i], i)} from ${jobNo}? (The file stays in Google Drive.)`)) return;
+      links.splice(i, 1);
+      ART.active++; say("Saving…");
+      try { const ok = await saveArtworkLinks(jobNo, joinLinks(links)); say(ok ? "File removed from this job." : "Couldn't save — try again."); try { render(); } catch (_e) { /* ignore */ } }
+      finally { ART.active--; }
+      return;
+    }
+    const fileEl = document.getElementById("jd-artwork-file");
+    const files = fileEl && fileEl.files ? Array.from(fileEl.files) : [];
+    if (!files.length) { if (isAdd) { e.preventDefault(); say("Choose one or more files first."); } return; } // replace with no file → app shows its own message
+    e.preventDefault(); e.stopImmediatePropagation();
+    ART.active++;
+    try {
+      const urls = await uploadMany(files, job.customer, (n, of, name) => say(`Uploading ${n} of ${of}: ${name}… keep this page open.`));
+      const joined = joinLinks((isAdd ? splitLinks(job.artworkLink) : []).concat(urls));
+      const ok = await saveArtworkLinks(jobNo, joined);
+      say(ok ? `✅ ${urls.length} file${urls.length === 1 ? "" : "s"} ${isAdd ? "added" : "uploaded"} — this job now has ${splitLinks(joined).length} artwork file${splitLinks(joined).length === 1 ? "" : "s"}.` : "Uploaded, but the link didn't save. Try again.");
+      if (fileEl) fileEl.value = "";
+      try { render(); } catch (_e) { /* ignore */ }
+    } catch (err) {
+      say(`Upload failed — ${String(err && err.message ? err.message : err)}`);
+    } finally { ART.active--; }
+  }, true);
 
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
@@ -1073,13 +1208,13 @@
     try { if (opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1) body = JSON.parse(opts.body); } catch (_e) { /* ignore */ }
     if (body && body.action === "createJob") {
       const fileEl = document.getElementById("ji-artwork-file");
-      const file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
-      if (file && !String((body.job && body.job.artworkLink) || "").trim()) {
+      const files = fileEl && fileEl.files ? Array.from(fileEl.files) : [];
+      if (files.length) {
         p.then(r => r.clone().json()).then(out => {
           if (!out || !out.ok) return;
           const d = out.data || {};
           const no = d["Job #"] || d.jobNo || (typeof toLocalJob === "function" ? toLocalJob(d).jobNo : "");
-          ensureIntakeArtwork(no, file, body.job && body.job.customer);
+          ensureIntakeArtwork(no, files, body.job && body.job.customer, body.job && body.job.artworkLink);
         }).catch(() => { /* app shows its own error */ });
       }
     }
@@ -1655,6 +1790,10 @@
   .stk-root .stk-pay.cancelled .stk-pay-amt{color:#9e1f1f}
   .stk-root .stk-pay-name{font-weight:700;font-size:14px}
   .stk-root .stk-pay-amt{font-size:22px;font-weight:800;margin:2px 0}
+  .stk-art-list{display:flex;flex-direction:column;gap:4px}
+  .stk-art-item{display:flex;align-items:center;gap:8px}
+  .stk-art-item .stk-btn-link{background:none;border:0;color:#c62828;cursor:pointer;font-weight:700}
+  .stk-art-btns{display:inline-flex;flex-wrap:wrap;gap:6px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
   document.head.appendChild(css);
