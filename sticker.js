@@ -574,9 +574,20 @@
   const money = n => "R" + Number(n || 0).toFixed(2);
   const intakeReset = () => { I.accountId = ""; I.website = false; I.q = ""; I.searched = null; I.results = []; I.picked = {}; I.extra = []; I.decision = null; I.msg = ""; I.newAcc = null; };
 
+  // Commission applies to everything printed on the Mimaki except canvas.
+  const COMM_PRODUCTS = ["Vinyl Stickers", "Correx Boards", "Car Magnets", "School Labels"];
+  const HIKE_NAME = { "Vinyl Stickers": "Custom Stickers", "Correx Boards": "Correx Boards", "Car Magnets": "Car Magnets", "School Labels": "School Labels" };
+  const intakeProduct = () => { const el = document.getElementById("ji-inhouse-type"); return el ? String(el.value || "").trim() : ""; };
+  const hikeName = p => HIKE_NAME[p] || "Custom Stickers";
+  const prodOfNotes = n => { const m = /Product:\s*([^;\n]+)/.exec(String(n || "")); return m ? m[1].trim() : ""; };
+  const lineProduct = l => prodOfNotes(l && l.notes) || "Vinyl Stickers";
   function vinylHost() {
     const h = document.getElementById("ji-vinyl-extras");
-    return h && h.style.display !== "none" ? h : null;
+    if (!h) return null;
+    if (h.style.display !== "none") return h;
+    const jt = document.getElementById("ji-job-type"), spec = document.getElementById("ji-inhouse-spec-fields");
+    const inhouse = jt && /^in-?house/i.test(String(jt.value || ""));
+    return inhouse && spec && spec.offsetParent !== null && COMM_PRODUCTS.indexOf(intakeProduct()) !== -1 ? h : null;
   }
   function intakeVal(id) { const el = document.getElementById(id); return el ? String(el.value || "").trim() : ""; }
   function selAccount() { return S.accounts.find(a => a.id === I.accountId) || null; }
@@ -692,7 +703,7 @@
       h += `<table class="stk-table stk-i-table"><thead><tr><th></th><th>Design</th><th>Amount charged (incl VAT)</th><th>Printstation price <span class="stk-sub">(only if discounted)</span></th></tr></thead><tbody>`;
       designs.forEach(d => {
         const p = I.picked[d.id];
-        h += `<tr><td><input type="checkbox" class="stk-i-d" data-id="${esc(d.id)}" ${p ? "checked" : ""}></td><td>${esc(d.name)}<div class="stk-sub">${esc(d.artwork || "")}</div></td>
+        h += `<tr><td><input type="checkbox" class="stk-i-d" data-id="${esc(d.id)}" ${p ? "checked" : ""}></td><td>${esc(d.name)} <span class="stk-pill stk-pill-active">${esc(prodOfNotes(d.notes) || "Vinyl Stickers")}</span><div class="stk-sub">${esc(d.artwork || "")}</div></td>
           <td>${p ? `<input class="stk-i-amt" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.amount)}" placeholder="R">` : ""}</td>
           <td>${p ? `<input class="stk-i-list" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.listPrice)}" placeholder="R">` : ""}</td></tr>`;
       });
@@ -714,7 +725,7 @@
     return `<div class="stk-ring"><div class="stk-ring-title">Ring up in Hike as:</div>
       ${lines.map(l => {
         const disc = Number(l.listPrice) > 0 && Number(l.amount) > 0 && Number(l.amount) < Number(l.listPrice);
-        return `<div class="stk-ring-line">Custom Stickers – ${esc(l.type)} → ${esc(l.credited)} <span class="stk-ring-amt">${Number(l.amount) > 0 ? money(l.amount) : "R—"}${l.design ? " · " + esc(l.design) : ""}</span>${disc ? ` <span class="stk-pill stk-pill-lapsed">Discount — awaiting manager approval</span>` : ""}</div>`;
+        return `<div class="stk-ring-line">${esc(hikeName(intakeProduct()))} – ${esc(l.type)} → ${esc(l.credited)} <span class="stk-ring-amt">${Number(l.amount) > 0 ? money(l.amount) : "R—"}${l.design ? " · " + esc(l.design) : ""}</span>${disc ? ` <span class="stk-pill stk-pill-lapsed">Discount — awaiting manager approval</span>` : ""}</div>`;
       }).join("")}
       <div class="stk-sub">Write the <strong>size and quantity</strong> in the Hike sale note, and put the Hike sales reference on the job.</div></div>`;
   }
@@ -736,7 +747,7 @@
     intakeReset();
     intakeBox = document.createElement("div");
     intakeBox.className = "stk-intake";
-    intakeBox.innerHTML = `<h4>Sticker sale &amp; commission <span class="stk-sub">— required for vinyl sticker jobs</span></h4><div class="stk-i-body"></div>`;
+    intakeBox.innerHTML = `<h4>Commission sale <span class="stk-sub">— required for Mimaki jobs: vinyl stickers, Correx boards, car magnets &amp; school labels</span></h4><div class="stk-i-body"></div>`;
     host.insertAdjacentElement("afterend", intakeBox);
     bindIntake();
     drawIntake();
@@ -804,8 +815,8 @@
       at: Date.now(), accountId: acc ? acc.id : "", website: I.website,
       newAccount: acc ? null : { name: intakeVal("ji-customer"), company: (I.newAcc && I.newAcc.company) || "", phone: intakeVal("ji-phone"), email: intakeVal("ji-email") },
       items: (acc ? (acc.designs || []).filter(d => I.picked[d.id]).map(d => ({ designId: d.id, amount: num(I.picked[d.id].amount), listPrice: num(I.picked[d.id].listPrice) })) : [])
-        .concat(I.extra.map(x => ({ newDesign: { name: x.name.trim(), artwork: x.artwork.trim() }, amount: num(x.amount), listPrice: num(x.listPrice) }))),
-      auth: authBody(),
+        .concat(I.extra.map(x => ({ newDesign: { name: x.name.trim(), artwork: x.artwork.trim(), notes: "Product: " + intakeProduct() }, amount: num(x.amount), listPrice: num(x.listPrice) }))),
+      auth: authBody(), product: intakeProduct() || "Vinyl Stickers",
     };
   }, true);
 
@@ -1258,7 +1269,7 @@
     return p;
   };
   async function saveLines(p) {
-    const body = Object.assign({}, p.auth, { jobNo: p.jobNo, orderNo: p.orderNo, accountId: p.accountId, website: p.website, newAccount: p.newAccount, items: p.items });
+    const body = Object.assign({}, p.auth, { jobNo: p.jobNo, orderNo: p.orderNo, accountId: p.accountId, website: p.website, newAccount: p.newAccount, items: p.items, note: "Product: " + (p.product || "Vinyl Stickers") });
     let res = await api("stickerSaveLines", body);
     if (!res.ok && !res.authFailed) res = await api("stickerSaveLines", body); // one retry for a cold server
     intakeReset(); S.accountsLoaded = false;
@@ -1271,7 +1282,7 @@
     m.innerHTML = `<div class="modal-card" style="max-width:560px;width:94vw">
       <div class="modal-title">${ok ? "Ring this up in Hike" : "Sticker commission NOT saved"}</div>
       ${ok ? `<p class="stk-sub">Job ${esc(p.jobNo)}${p.orderNo ? " · Order " + esc(p.orderNo) : ""}</p>
-        ${lines.map(l => `<div class="stk-ring-line big">Custom Stickers – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div></div>`).join("")}
+        ${lines.map(l => `<div class="stk-ring-line big">${esc(hikeName(p.product))} – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div></div>`).join("")}
         <ol class="stk-steps"><li>Ring up the product and variant shown above.</li><li>Write the <strong>size and quantity</strong> in the Hike sale note.</li><li>Put the <strong>Hike sales reference</strong> on the job and mark it Paid — commission only counts once paid.</li></ol>`
       : `<p>The job ${esc(p.jobNo)} was created, but the sticker details didn't save: <strong>${esc((res && res.error) || "unknown error")}</strong>.</p><p>Tell Wesley or Natasché so they can add it, and note the Job # above.</p>`}
       <div class="stk-row" style="justify-content:flex-end"><button type="button" class="btn-primary" id="stk-ring-ok">Done</button></div></div>`;
@@ -1469,7 +1480,7 @@
       h += `<tr class="${l.discount ? "stk-disc-row" : ""}">
         <td class="stk-nowrap">${esc(String(l.captured).slice(0, 10))}<div class="stk-sub">by ${esc(l.capturedBy || "?")}</div></td>
         <td class="stk-nowrap"><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a>${l.orderNo && l.orderNo !== l.jobNo ? `<div class="stk-sub">Order ${esc(l.orderNo)}</div>` : ""}</td>
-        <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(l.design)}</div></td>
+        <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div></td>
         <td><span class="stk-pill ${l.type === "New" ? "stk-pill-new" : "stk-pill-re"}">${esc(l.type)}</span></td>
         <td class="stk-strong">${esc(l.credited)}</td>
         <td class="stk-nowrap">${rand(l.amount)}${l.discount ? `<div class="stk-disc">Discounted from ${rand(l.listPrice)} (−${rand(l.listPrice - l.amount)})</div>` : ""}${l.reprint ? `<div class="stk-sub">Reprint −${rand(l.reprint)}</div>` : ""}</td>
@@ -1547,7 +1558,7 @@
   function linesTable(lines, showNote) {
     return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Hike ref</th><th>Customer · design</th><th>Type</th><th>Credited</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
       <td class="stk-nowrap">${esc(l.date)}${l.dateEstimated ? "*" : ""}</td><td><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a></td><td>${esc(l.salesRef || "")}</td>
-      <td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(l.design)}</div></td><td>${esc(l.type)}</td><td>${esc(l.credited)}</td>
+      <td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div></td><td>${esc(l.type)}</td><td>${esc(l.credited)}</td>
       <td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   }
 
@@ -1616,11 +1627,11 @@
     }));
     on("#stk-r-csv", "click", () => {
       const rep = R.report; if (!rep) return;
-      const rows = [["Sticker commission", cycleLabel(R.month), rep.range.start + " to " + rep.range.end, rep.closed ? "Closed" : "Not closed"], [],
+      const rows = [["Mimaki commission", cycleLabel(R.month), rep.range.start + " to " + rep.range.end, rep.closed ? "Closed" : "Not closed"], [],
         ["Person", "New sales incl VAT", "New ex VAT", "Tier", "Tier rate %", "New commission", "Reorders ex VAT", "Reorder commission", "Total commission", "Cancelled"]];
       rep.people.forEach(p => rows.push([p.name, p.newIncl, p.newEx, p.tier, p.tierRate, p.newCommission, p.reorderEx, p.reorderCommission, p.totalCommission, p.cancelled ? "Yes: " + p.cancelNote : ""]));
-      rows.push(["TOTAL", "", "", "", "", "", "", "", rep.totalCommission, ""], [], ["Lines counted"], ["Paid date", "Job #", "Hike ref", "Customer", "Design", "Type", "Credited", "Amount incl VAT", "Reprint deduction"]);
-      (rep.lines || []).forEach(l => rows.push([l.date, l.jobNo, l.salesRef, l.customer, l.design, l.type, l.credited, l.amount, l.reprint || ""]));
+      rows.push(["TOTAL", "", "", "", "", "", "", "", rep.totalCommission, ""], [], ["Lines counted"], ["Paid date", "Job #", "Hike ref", "Customer", "Product", "Design", "Type", "Credited", "Amount incl VAT", "Reprint deduction"]);
+      (rep.lines || []).forEach(l => rows.push([l.date, l.jobNo, l.salesRef, l.customer, lineProduct(l), l.design, l.type, l.credited, l.amount, l.reprint || ""]));
       downloadCsv(`sticker-commission-${R.month}.csv`, rows);
     });
   }
@@ -1676,12 +1687,12 @@
     h += `<h4 style="margin:14px 0 4px">Approved sales (${lines.length})</h4>` + (lines.length ? myLines(lines) : `<p class="stk-sub">No approved sales in this cycle yet.</p>`);
     if (aw.length) h += `<h4 style="margin:14px 0 4px">Waiting for approval (${aw.length})</h4><p class="stk-sub">Paid, but a manager still needs to approve them before they count.</p>` + myLines(aw);
     if (rj.length) h += `<h4 style="margin:14px 0 4px">Not approved (${rj.length})</h4>` + myLines(rj, true);
-    h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, reprinted, or a discount isn't approved). Only paid, approved in-house vinyl sticker sales count.</div>`;
+    h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, reprinted, or a discount isn't approved). Only paid, approved Mimaki sales count: vinyl stickers, Correx boards, car magnets and school labels (not canvas prints).</div>`;
     return h + `</section>`;
   }
   function myLines(lines, showNote) {
     return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Customer · design</th><th>Type</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
-      <td class="stk-nowrap">${esc(l.date)}</td><td>${esc(l.jobNo)}</td><td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(l.design)}</div></td>
+      <td class="stk-nowrap">${esc(l.date)}</td><td>${esc(l.jobNo)}</td><td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div></td>
       <td>${esc(l.type)}</td><td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   }
   function bindStaff5() {
