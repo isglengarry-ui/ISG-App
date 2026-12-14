@@ -34,7 +34,7 @@
   })();
 
   const TAB_ID = "sticker_accounts";
-  const TAB_LABEL = "Sticker Accounts";
+  const TAB_LABEL = "Commission";
   const SHOP = "Shop";
   const PIN_KEY = n => "ISG_STK_PIN_" + n;
   const ADMIN_KEY = "ISG_STK_ADMIN_PIN";
@@ -173,11 +173,11 @@
       parts.push(adminTabs());
       if (R.view === "review") parts.push(reviewCard());
       else if (R.view === "report") parts.push(reportCard());
-      else { parts.push(listCard()); parts.push(adminCard()); }
+      else parts.push(adminCard());
     } else {
       if (!R.staffInit) { R.staffInit = true; R.view = "mine"; }
       parts.push(staffTabs());
-      if (R.view === "mine") parts.push(myCard()); else parts.push(listCard());
+      parts.push(myCard());
     }
     if (S.editId) parts.push(editModal());
     return parts.join("");
@@ -308,6 +308,41 @@
     </div></div>`;
   }
 
+  // Scan past jobs' artwork into the history (admin, run once).
+  const BF = { running: false, done: 0, total: 0, added: 0, errors: 0, msg: "" };
+  function b64ToBlob(b64, type) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: type || "image/png" }); }
+  async function runBackfill() {
+    if (BF.running) return;
+    Object.assign(BF, { running: true, done: 0, total: 0, added: 0, errors: 0, msg: "Finding past jobs…" }); S.adminOpen = "art"; draw();
+    try {
+      const list = await api("stickerBackfillList", authBody());
+      if (!list.ok) { BF.msg = list.error || "Couldn't list past jobs"; return; }
+      const items = list.data || [];
+      BF.total = items.length; BF.msg = items.length ? "" : "Nothing new to add — the history is up to date."; draw();
+      for (let i = 0; i < items.length; i += 4) {
+        const chunk = items.slice(i, i + 4);
+        let res = await api("stickerBackfillFiles", Object.assign({ fileIds: chunk.map(x => x.fileId) }, authBody()));
+        if (!res.ok) res = await api("stickerBackfillFiles", Object.assign({ fileIds: chunk.map(x => x.fileId) }, authBody()));
+        const recs = res.ok ? res.data || [] : [];
+        const byJob = {};
+        for (const it of chunk) {
+          const rec = recs.find(r => r.fileId === it.fileId);
+          BF.done++;
+          if (!rec || rec.error || (!rec.sha && !rec.thumb)) { BF.errors++; continue; }
+          let vis = null;
+          try { if (rec.thumb) vis = await window.ISG_visualPrint(b64ToBlob(rec.thumb, rec.thumbMime)); } catch (_e) { vis = null; }
+          (byJob[it.jobNo] = byJob[it.jobNo] || { it: it, files: [] }).files.push({ fileName: rec.fileName, sha: rec.sha, vhash: vis ? vis.vhash : "", thumb: vis ? vis.thumb : "", link: it.link, fileId: it.fileId });
+        }
+        for (const no of Object.keys(byJob)) {
+          const g = byJob[no];
+          const r = await api("stickerRecordArtwork", { jobNo: no, product: g.it.product, customer: g.it.customer, date: g.it.date, source: "Backfill", files: g.files });
+          if (r.ok) BF.added += Number((r.data || {}).added || 0); else BF.errors += g.files.length;
+        }
+        draw();
+      }
+      BF.msg = "Done ✅";
+    } finally { BF.running = false; draw(); }
+  }
   function adminCard() {
     const st = S.settings;
     const everyone = Array.from(new Set((typeof STAFF_NAMES_ !== "undefined" ? STAFF_NAMES_ : []).concat(staffList())));
@@ -324,20 +359,11 @@
         <input id="stk-pin-new" type="password" inputmode="numeric" maxlength="8" placeholder="New PIN (4–8 digits)" autocomplete="new-password">
         <button id="stk-pin-set" class="btn-primary">Set PIN</button></div>
       </details>
-      <details${S.adminOpen === "import" ? " open" : ""} data-sec="import"><summary>Launch import — add existing sticker customers</summary>
-        <p class="stk-sub">Copy rows from Excel / Google Sheets and paste below. Columns in this order:<br>
-        <strong>Name · Company · Phone · Email · Owner · Last order date · Designs · Notes</strong><br>
-        Designs: the customer's existing sticker designs, separated with a semicolon (e.g. <em>Round logo; Box label</em>) — these become their Reorders.<br>
-        Owner: leave blank for customers who ordered before the scheme (they are <strong>Shop</strong> customers), or ${staffList().map(esc).join(", ")}. Dates like 2026-08-15 or 15/08/2026. A header row is ignored.</p>
-        <div class="stk-row"><button id="stk-template" class="stk-btn-light">Download template (CSV)</button></div>
-        <textarea id="stk-import-text" rows="6" style="width:100%" placeholder="Paste rows here…"></textarea>
-        <div class="stk-row"><button id="stk-import-preview" class="stk-btn-light">Check rows</button>
-          ${imp && imp.valid.length ? `<button id="stk-import-go" class="btn-primary"${S.busy ? " disabled" : ""}>Import ${imp.valid.length} customer${imp.valid.length === 1 ? "" : "s"}</button>` : ""}</div>
-        ${imp ? importPreview(imp) : ""}
-        ${S.importResult ? `<div class="stk-msg stk-msg-${S.importResult.skipped.length ? "warn" : "ok"}">Imported ${S.importResult.added}.${S.importResult.skipped.length ? " Skipped: " + S.importResult.skipped.map(s => `row ${s.row} ${esc(s.name || "")} (${esc(s.reason)})`).join("; ") : ""}</div>` : ""}
-      </details>
-      <details${S.adminOpen === "export" ? " open" : ""} data-sec="export"><summary>Export</summary>
-        <div class="stk-row"><button id="stk-export" class="stk-btn-light">Download all sticker accounts (CSV)</button></div>
+      <details${S.adminOpen === "art" ? " open" : ""} data-sec="art"><summary>Artwork history (reorder detection)</summary>
+        <p class="stk-sub">The app decides New or Reorder by comparing the artwork with every earlier Mimaki job — both the file itself (renaming doesn't fool it) and how it looks (re-saved, resized or slightly cropped files still match). Customer name, phone and email only support a match.</p>
+        <p class="stk-sub">Run this once so jobs from <strong>before</strong> the change are in the history too. It reads the artwork already saved on past Vinyl Sticker, Correx, Car Magnet and School Label jobs. It can take a few minutes — keep this page open. Running it again only adds what's missing.</p>
+        <div class="stk-row"><button id="stk-bf-go" class="btn-primary"${BF.running ? " disabled" : ""}>${BF.running ? "Scanning…" : "Scan past jobs' artwork"}</button>
+          ${BF.total || BF.msg ? `<span class="stk-sub">${BF.total ? `${BF.done} of ${BF.total} files checked · ${BF.added} added${BF.errors ? ` · ${BF.errors} couldn't be read` : ""}` : ""} ${esc(BF.msg || "")}</span>` : ""}</div>
       </details>
     </section>`;
   }
@@ -529,6 +555,7 @@
       setMsg(`PIN set for ${target === "__ADMIN__" ? "admin" : target}. Tell them privately.`, "ok");
       await loadSettings();
     }));
+    on("#stk-bf-go", "click", runBackfill);
     on("#stk-template", "click", () => downloadCsv("sticker-accounts-template.csv", [
       ["Name", "Company", "Phone", "Email", "Owner", "Last order date", "Designs", "Notes"],
       ["Jane Smith", "Smith Bakery", "082 123 4567", "jane@example.com", "", "2026-09-15", "Round logo 50mm; Box label", "Existing customer = Shop"],
@@ -567,12 +594,16 @@
 
 
   // ======================================================================
-  // Step 3: sticker box inside Job Intake (In-house Printing → Vinyl Stickers)
+  // Step 3 (v2): commission box inside Job Intake for Mimaki products.
+  // No account owners any more: whoever takes the order (their PIN) earns it.
+  // New vs Reorder is worked out from the ARTWORK itself — a fingerprint of the
+  // file (renaming doesn't change it) and of how it looks (survives re-saving,
+  // resizing, small crops). Customer name / phone / email only support a match.
   // ======================================================================
-  const I = { accountId: "", website: false, q: "", picked: {}, extra: [], decision: null, msg: "", newAcc: null, busy: false, pending: null };
+  const I = { website: false, amt: {}, extra: [], msg: "", pending: null, check: null, checkKey: "", checking: false, checkErr: "", sig: "" };
   const enabledYes = () => S.settings && String(S.settings.enabled).toLowerCase() === "yes";
   const money = n => "R" + Number(n || 0).toFixed(2);
-  const intakeReset = () => { I.accountId = ""; I.website = false; I.q = ""; I.searched = null; I.results = []; I.picked = {}; I.extra = []; I.decision = null; I.msg = ""; I.newAcc = null; };
+  const intakeReset = () => { I.website = false; I.amt = {}; I.extra = []; I.msg = ""; I.check = null; I.checkKey = ""; I.checkErr = ""; I.checking = false; I.sig = ""; };
 
   // Commission applies to everything printed on the Mimaki except canvas.
   const COMM_PRODUCTS = ["Vinyl Stickers", "Correx Boards", "Car Magnets", "School Labels"];
@@ -581,6 +612,9 @@
   const hikeName = p => HIKE_NAME[p] || "Custom Stickers";
   const prodOfNotes = n => { const m = /Product:\s*([^;\n]+)/.exec(String(n || "")); return m ? m[1].trim() : ""; };
   const lineProduct = l => prodOfNotes(l && l.notes) || "Vinyl Stickers";
+  const alwaysNewList = () => String((S.settings && S.settings.alwaysNewProducts) || "School Labels").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  const isAlwaysNew = p => alwaysNewList().indexOf(String(p || "").toLowerCase()) !== -1;
+  const reorderRate = () => Number((S.settings && S.settings.rateReorder) || 5);
   function vinylHost() {
     const h = document.getElementById("ji-vinyl-extras");
     if (!h) return null;
@@ -590,142 +624,210 @@
     return inhouse && spec && spec.offsetParent !== null && COMM_PRODUCTS.indexOf(intakeProduct()) !== -1 ? h : null;
   }
   function intakeVal(id) { const el = document.getElementById(id); return el ? String(el.value || "").trim() : ""; }
-  function selAccount() { return S.accounts.find(a => a.id === I.accountId) || null; }
-  // Search sticker accounts. Every word must match (name, company, email, phone, notes); phone matches on digits.
-  function searchAccounts(q) {
-    const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
-    return S.accounts.filter(a => {
-      const hay = [a.id, a.name, a.company, a.email, a.notes].join(" ").toLowerCase();
-      const ph = String(a.phone || "").replace(/\D/g, "");
-      return words.every(w => {
-        const d = w.replace(/\D/g, "");
-        if (d.length >= 6 && d.length === w.replace(/[\s()+-]/g, "").length) return ph && (ph.indexOf(d.slice(-9)) !== -1 || d.indexOf(ph.slice(-9)) !== -1);
-        return hay.indexOf(w) !== -1;
-      });
-    }).sort((x, y) => String(x.company || x.name).localeCompare(String(y.company || y.name)));
+  const creditedTo = () => (I.website ? SHOP : (staffList().indexOf(me()) !== -1 ? me() : SHOP));
+  const fileKey = f => [f.name, f.size, f.lastModified].join("|");
+  function intakeFiles() { const el = document.getElementById("ji-artwork-file"); return el && el.files ? Array.from(el.files) : []; }
+
+  // ---------------------------------------------------------------- artwork fingerprints
+  const FP = {}; // fileKey → { state: "busy"|"done", fileName, sha, vhash, thumb }
+  async function sha256Hex(buf) {
+    const d = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, "0")).join("");
   }
-  function runSearch(q) {
-    q = String(q || "").trim();
-    let used = q, res = q ? searchAccounts(q) : [];
-    if (!q) { // nothing typed → try the customer details above (phone, email, then name)
-      const tries = [intakeVal("ji-phone"), intakeVal("ji-email"), intakeVal("ji-customer")].filter(Boolean);
-      for (let i = 0; i < tries.length && !res.length; i++) { used = tries[i]; res = searchAccounts(tries[i]); }
-      if (!tries.length) used = "";
+  let pdfjsP = null;
+  function loadPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (!pdfjsP) pdfjsP = new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+      sc.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; res(window.pdfjsLib); } catch (e) { rej(e); } };
+      sc.onerror = () => { pdfjsP = null; rej(new Error("PDF reader didn't load")); };
+      document.head.appendChild(sc);
+    });
+    return pdfjsP;
+  }
+  function whiteCanvas(w, h) {
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
+    const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = "high";
+    return c;
+  }
+  async function renderToCanvas(blob, kind) {
+    if (kind === "pdf") {
+      const lib = await loadPdfJs();
+      const doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+      try {
+        const page = await doc.getPage(1);
+        const vp0 = page.getViewport({ scale: 1 });
+        const vp = page.getViewport({ scale: 400 / Math.max(vp0.width, vp0.height) });
+        const c = whiteCanvas(vp.width, vp.height);
+        await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+        return c;
+      } finally { try { doc.destroy(); } catch (_e) { /* ignore */ } }
     }
-    I.q = q; I.searched = used; I.results = res; I.msg = "";
+    if (kind === "image") {
+      let img;
+      try { img = await createImageBitmap(blob); }
+      catch (_e) { // e.g. SVG
+        const url = URL.createObjectURL(blob);
+        try { img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; }); }
+        finally { setTimeout(() => URL.revokeObjectURL(url), 5000); }
+      }
+      const w = img.width || 400, h = img.height || 400, sc = Math.min(1, 400 / Math.max(w, h));
+      const c = whiteCanvas(w * sc, h * sc);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    }
+    return null;
+  }
+  // 64-bit "difference hash" of the artwork with white margins trimmed, plus a small preview.
+  function visualPrint(src) {
+    const w = src.width, h = src.height, d = src.getContext("2d").getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (d[i] < 238 || d[i + 1] < 238 || d[i + 2] < 238) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0) { x0 = 0; y0 = 0; x1 = w - 1; y1 = h - 1; }
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    const mid = whiteCanvas(64, 64); mid.getContext("2d").drawImage(src, x0, y0, cw, ch, 0, 0, 64, 64);
+    const sm = whiteCanvas(9, 8); sm.getContext("2d").drawImage(mid, 0, 0, 9, 8);
+    const p = sm.getContext("2d").getImageData(0, 0, 9, 8).data;
+    const g = i => 0.299 * p[i * 4] + 0.587 * p[i * 4 + 1] + 0.114 * p[i * 4 + 2];
+    let bits = "";
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += g(y * 9 + x) > g(y * 9 + x + 1) ? "1" : "0";
+    let hex = "";
+    for (let i = 0; i < 64; i += 4) hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+    const ts = Math.min(1, 120 / Math.max(cw, ch));
+    const tc = whiteCanvas(cw * ts, ch * ts); tc.getContext("2d").drawImage(src, x0, y0, cw, ch, 0, 0, tc.width, tc.height);
+    return { vhash: hex, thumb: tc.toDataURL("image/jpeg", 0.75) };
+  }
+  function kindOf(name, type) {
+    const ext = String(name || "").split(".").pop().toLowerCase();
+    if (/pdf/i.test(type || "") || ext === "pdf" || ext === "ai") return "pdf";
+    if (/^image\//i.test(type || "") || ["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"].indexOf(ext) !== -1) return "image";
+    return "";
+  }
+  async function fingerprintBlob(blob, name, type) {
+    const out = { fileName: name || "", sha: "", vhash: "", thumb: "" };
+    try { if (blob.size <= 80 * 1024 * 1024) out.sha = await sha256Hex(await blob.arrayBuffer()); } catch (_e) { /* ignore */ }
+    try { const c = await renderToCanvas(blob, kindOf(name, type)); if (c) Object.assign(out, visualPrint(c)); } catch (_e) { /* not readable → exact match only */ }
+    return out;
+  }
+  window.ISG_fingerprint = fingerprintBlob;
+  window.ISG_visualPrint = async (blob) => { const c = await renderToCanvas(blob, "image"); return c ? visualPrint(c) : null; };
+  function ensurePrints() {
+    intakeFiles().forEach(f => {
+      const k = fileKey(f);
+      if (FP[k]) return;
+      FP[k] = { state: "busy", fileName: f.name };
+      fingerprintBlob(f, f.name, f.type)
+        .then(r => { FP[k] = Object.assign({ state: "done" }, r); })
+        .catch(() => { FP[k] = { state: "done", fileName: f.name, sha: "", vhash: "", thumb: "" }; })
+        .then(() => { scheduleCheck(); drawIntake(); });
+    });
+  }
+
+  // ---------------------------------------------------------------- server check
+  let checkT = null;
+  function scheduleCheck() { clearTimeout(checkT); checkT = setTimeout(runCheck, 450); }
+  function checkPayload() {
+    const files = intakeFiles().map(f => ({ key: fileKey(f), fp: FP[fileKey(f)] }))
+      .filter(x => x.fp && x.fp.state === "done").map(x => ({ key: x.key, sha: x.fp.sha, vhash: x.fp.vhash }));
+    return { product: intakeProduct(), customer: { name: intakeVal("ji-customer"), phone: intakeVal("ji-phone"), email: intakeVal("ji-email") }, files: files };
+  }
+  async function runCheck() {
+    if (!intakeBox || (!isAdmin() && !myPin())) return;
+    const p = checkPayload(), key = JSON.stringify(p);
+    if (key === I.checkKey) return;
+    I.checkKey = key; I.checking = true; drawIntake();
+    const res = await api("stickerCheckArtwork", Object.assign({}, p, authBody()));
+    if (key !== I.checkKey) return; // something changed meanwhile; a newer check is coming
+    I.checking = false;
+    if (res.ok) { I.check = res.data; I.checkErr = ""; } else I.checkErr = res.error || "Couldn't check the artwork";
     drawIntake();
   }
 
-  // Which lines the order will produce, worked out the same way the server does.
+  // ---------------------------------------------------------------- lines
   function plannedLines() {
-    const d = I.decision; if (!d) return [];
-    const acc = selAccount(), out = [];
-    const allNew = !acc || d.scenario === "lapsed" || d.scenario === "website_new";
-    if (acc) (acc.designs || []).forEach(ds => {
-      const p = I.picked[ds.id]; if (!p) return;
-      const type = allNew ? "New" : "Reorder";
-      out.push({ key: ds.id, design: ds.name, type: type, credited: I.website ? SHOP : (type === "New" ? d.newTo : d.reorderTo), amount: p.amount, listPrice: p.listPrice });
+    const cred = creditedTo(), prod = intakeProduct(), out = [];
+    if (isAlwaysNew(prod)) {
+      const a = I.amt.__single || {};
+      out.push({ key: "__single", name: prod, amount: a.amount || "", listPrice: a.listPrice || "", type: "New", credited: cred, note: prod + " always count as New" });
+      return out;
+    }
+    intakeFiles().forEach(f => {
+      const k = fileKey(f), fp = FP[k], v = I.check && I.check.files ? I.check.files[k] : null, a = I.amt[k] || {};
+      out.push({ key: k, name: f.name, fp: fp, verdict: v, type: v ? v.type : "", amount: a.amount || "", listPrice: a.listPrice || "", credited: cred });
     });
-    I.extra.forEach((x, i) => out.push({ key: "x" + i, design: x.name, type: "New", credited: I.website ? SHOP : d.newTo, amount: x.amount, listPrice: x.listPrice }));
+    I.extra.forEach((x, i) => out.push({ key: "x" + i, extra: i, name: x.name, amount: x.amount, listPrice: x.listPrice, type: "New", credited: cred,
+      note: "No artwork attached — the admin will check it" }));
     return out;
   }
   function problems() {
     const lines = plannedLines(), errs = [];
-    if (!isAdmin() && !myPin()) errs.push("Enter your sticker PIN.");
-    if (!I.accountId && !I.newAcc) errs.push("Pick the customer's sticker account, or tick “New sticker customer”.");
-    if (!lines.length) errs.push("Tick a saved design or add a new design.");
-    lines.forEach(l => { if (!(Number(l.amount) > 0)) errs.push("Enter the amount for “" + (l.design || "new design") + "”."); if (!String(l.design || "").trim()) errs.push("Name each new design."); });
+    if (!isAdmin() && !myPin()) errs.push("Enter your PIN in the commission box.");
+    if (!lines.length) errs.push("Attach the artwork (each file becomes a design line), or add a design without artwork.");
+    if (lines.some(l => l.fp && l.fp.state === "busy") || I.checking) errs.push("Still checking the artwork against past orders — give it a second.");
+    lines.forEach(l => {
+      if (!String(l.name || "").trim()) errs.push("Name each design without artwork.");
+      if (!(Number(l.amount) > 0)) errs.push("Enter the amount for “" + (l.name || "design") + "”.");
+    });
     return errs;
   }
 
-  async function resolve() {
-    I.decision = null; drawIntake();
-    const res = await api("stickerResolve", Object.assign({ accountId: I.accountId, website: I.website }, authBody()));
-    if (res.ok) I.decision = res.data; else I.msg = res.error || "Could not check the account";
-    drawIntake();
+  // ---------------------------------------------------------------- box html
+  const thumbImg = (src, cls) => src ? `<img class="${cls || "stk-thumb"}" src="${esc(src)}" alt="">` : `<span class="${cls || "stk-thumb"} stk-thumb-none">📄</span>`;
+  function statusHtml(l) {
+    if (l.note && !l.fp) return `<span class="stk-pill stk-pill-new">New</span><div class="stk-sub">${esc(l.note)}</div>`;
+    if (!l.fp || l.fp.state === "busy") return `<span class="stk-sub">⏳ Reading artwork…</span>`;
+    if (!l.verdict) return I.checkErr ? `<span class="stk-pill stk-pill-new">New?</span><div class="stk-sub">${esc(I.checkErr)} — the server checks again when you save.</div>` : `<span class="stk-sub">⏳ Checking past orders…</span>`;
+    const v = l.verdict, m = v.matches && v.matches[0];
+    const pill = v.type === "Reorder" ? `<span class="stk-pill stk-pill-re">Reorder</span>` : `<span class="stk-pill stk-pill-new">New</span>`;
+    const warn = v.flag === "possible" ? `<div class="stk-flag">⚠ Possibly printed before — the admin will compare</div>` : "";
+    return `<div class="stk-verdict">${m && m.thumb ? `<div class="stk-match">${thumbImg(m.thumb, "stk-thumb stk-thumb-sm")}<span class="stk-sub">${esc(m.jobNo)}</span></div>` : ""}
+      <div>${pill}${warn}<div class="stk-sub">${esc(v.reason || "")}</div></div></div>`;
   }
-  async function ensureAccounts() {
-    if (S.accountsLoaded || S.loading || (!isAdmin() && !myPin())) return;
-    S.loading = true;
-    const res = await api("stickerAccounts", authBody());
-    S.loading = false;
-    if (res.ok) { S.accounts = res.data || []; S.accountsLoaded = true; } else I.msg = res.error || "";
-    drawIntake();
-  }
-
   function intakeHtml() {
     if (!isAdmin() && !myPin()) {
       if (!me()) return `<p>Select your name in the <strong>Staff</strong> box at the top first.</p>`;
-      return `<p class="stk-sub">Sticker sales need your PIN, ${esc(me())}, so commission goes to the right person.</p>
-        <div class="stk-row"><input id="stk-i-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Your sticker PIN" autocomplete="off"><button type="button" id="stk-i-pin-go" class="btn-primary">Unlock</button></div>
+      return `<p class="stk-sub">Commission sales need your PIN, ${esc(me())}, so the commission goes to the right person.</p>
+        <div class="stk-row"><input id="stk-i-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Your PIN" autocomplete="off"><button type="button" id="stk-i-pin-go" class="btn-primary">Unlock</button></div>
         ${I.msg ? `<div class="stk-msg stk-msg-error">${esc(I.msg)}</div>` : ""}`;
     }
-    if (!S.accountsLoaded) return `<p class="stk-sub">Loading sticker accounts…</p>`;
-    const acc = selAccount();
-    let h = `<label class="stk-check"><input type="checkbox" id="stk-i-web" ${I.website ? "checked" : ""}> Website order / not assigned to anyone → <strong>Shop</strong></label>`;
-    if (acc) {
-      h += `<div class="stk-i-acc"><div><strong>${esc(acc.company || acc.name)}</strong>${acc.company ? " · " + esc(acc.name) : ""} <span class="stk-sub">${esc(acc.phone || "")}</span><br>
-        Owner: <strong>${esc(acc.owner || SHOP)}</strong> · <span class="stk-pill stk-pill-${acc.status === "Lapsed" ? "lapsed" : "active"}">${esc(acc.status)}</span> · last order ${esc(acc.lastOrder || "—")}</div>
-        <button type="button" class="stk-btn-link" id="stk-i-change">Change</button></div>`;
-    } else if (I.newAcc) {
-      h += `<div class="stk-i-acc"><div><strong>New sticker customer:</strong> ${esc(intakeVal("ji-customer") || "(type the customer name above)")}
-        <div class="stk-row"><input id="stk-i-company" placeholder="Company (optional)" value="${esc(I.newAcc.company || "")}"></div></div>
-        <button type="button" class="stk-btn-link" id="stk-i-change">Change</button></div>`;
-    } else {
-      const custName = intakeVal("ji-customer");
-      h += `<div class="stk-i-search">
-        <div class="stk-i-search-row"><input id="stk-i-q" placeholder="Name, company or phone number" value="${esc(I.q)}" autocomplete="off">
-        <button type="button" class="btn-primary stk-i-go" id="stk-i-go">🔍 Search</button></div>
-        <div class="stk-sub">Leave it empty and press Search to look up the customer details typed above. ${S.accounts.length} sticker account${S.accounts.length === 1 ? "" : "s"} on file.</div></div>`;
-      if (I.searched === null) {
-        h += `<div class="stk-i-hint">Search first to see if this customer already has a sticker account.</div>`;
-      } else if (!I.searched) {
-        h += `<div class="stk-i-none"><strong>Nothing to search for.</strong> Type a name, company or phone number, or fill in the customer details above.</div>`;
-      } else if (I.results.length) {
-        h += `<div class="stk-i-found">${I.results.length} account${I.results.length === 1 ? "" : "s"} found for “${esc(I.searched)}” — pick the right one:</div>
-          <div class="stk-i-results">${I.results.slice(0, 8).map(a => `<div class="stk-i-res">
-            <div><div class="stk-i-res-name">${esc(a.company || a.name)}</div>
-            <div class="stk-sub">${a.company ? esc(a.name) + " · " : ""}${esc(a.phone || "no phone")}${a.email ? " · " + esc(a.email) : ""}</div>
-            <div class="stk-i-res-meta">Owner <strong>${esc(a.owner || SHOP)}</strong> · <span class="stk-pill stk-pill-${a.status === "Lapsed" ? "lapsed" : "active"}">${esc(a.status)}</span> · ${(a.designs || []).length} saved design${(a.designs || []).length === 1 ? "" : "s"} · last order ${esc(a.lastOrder || "—")}</div></div>
-            <button type="button" class="btn-primary stk-i-pick" data-id="${esc(a.id)}">Select</button></div>`).join("")}
-          ${I.results.length > 8 ? `<div class="stk-sub">Showing 8 of ${I.results.length} — type more to narrow it down.</div>` : ""}</div>
-          <div class="stk-sub" style="margin-top:6px">Not one of these? <button type="button" class="stk-btn-link" id="stk-i-new">Create a new sticker account</button></div>`;
-      } else {
-        h += `<div class="stk-i-none"><div class="stk-i-none-title">No sticker account found for “${esc(I.searched)}”</div>
-          <div class="stk-sub">Try their phone number or company name to be sure. If they've never bought stickers from us, create a new account — it will belong to <strong>${esc(I.website ? SHOP : (me() || SHOP))}</strong>.</div>
-          <button type="button" class="btn-primary" id="stk-i-new" style="margin-top:8px">+ Create sticker account${custName ? " for " + esc(custName) : ""}</button></div>`;
-      }
+    const prod = intakeProduct(), cred = creditedTo(), lines = plannedLines(), single = isAlwaysNew(prod);
+    let h = `<label class="stk-check"><input type="checkbox" id="stk-i-web" ${I.website ? "checked" : ""}> Website order / not assigned to anyone → <strong>Shop</strong></label>
+      <div class="stk-i-who">Commission goes to <strong>${esc(cred)}</strong> — whoever takes the order. New designs earn the tier rate; reorders earn ${reorderRate()}%.</div>`;
+    if (!single && !lines.length) {
+      h += `<div class="stk-i-hint">📎 Attach the customer's artwork in the <strong>Artwork</strong> field above. Each file becomes a line here and is checked against past orders automatically — renaming a file doesn't change the result.</div>`;
     }
-    if ((acc || I.newAcc) && I.decision) {
-      h += `<div class="stk-msg stk-msg-info">${esc(I.decision.message || "")}</div>`;
-      const designs = acc ? (acc.designs || []) : [];
-      h += `<table class="stk-table stk-i-table"><thead><tr><th></th><th>Design</th><th>Amount charged (incl VAT)</th><th>Printstation price <span class="stk-sub">(only if discounted)</span></th></tr></thead><tbody>`;
-      designs.forEach(d => {
-        const p = I.picked[d.id];
-        h += `<tr><td><input type="checkbox" class="stk-i-d" data-id="${esc(d.id)}" ${p ? "checked" : ""}></td><td>${esc(d.name)} <span class="stk-pill stk-pill-active">${esc(prodOfNotes(d.notes) || "Vinyl Stickers")}</span><div class="stk-sub">${esc(d.artwork || "")}</div></td>
-          <td>${p ? `<input class="stk-i-amt" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.amount)}" placeholder="R">` : ""}</td>
-          <td>${p ? `<input class="stk-i-list" data-id="${esc(d.id)}" type="number" min="0" step="0.01" value="${esc(p.listPrice)}" placeholder="R">` : ""}</td></tr>`;
+    if (lines.length) {
+      h += `<table class="stk-table stk-i-table"><thead><tr><th>Artwork</th><th>New or reorder?</th><th>Amount charged (incl VAT)</th><th>Printstation price <span class="stk-sub">(only if discounted)</span></th><th></th></tr></thead><tbody>`;
+      lines.forEach(l => {
+        const nameCell = l.extra !== undefined
+          ? `<input class="stk-i-xname" data-i="${l.extra}" value="${esc(l.name)}" placeholder="Design name (e.g. Shop sign A1)">`
+          : `<div class="stk-i-file">${l.key === "__single" ? "" : thumbImg(l.fp && l.fp.thumb)}<span class="stk-wrap">${esc(l.name)}</span></div>`;
+        h += `<tr><td>${nameCell}</td><td>${statusHtml(l)}</td>
+          <td><input class="stk-i-amt" data-k="${esc(l.key)}" type="number" min="0" step="0.01" value="${esc(l.amount)}" placeholder="R"></td>
+          <td><input class="stk-i-list" data-k="${esc(l.key)}" type="number" min="0" step="0.01" value="${esc(l.listPrice)}" placeholder="R"></td>
+          <td>${l.extra !== undefined ? `<button type="button" class="stk-btn-link stk-i-xdel" data-i="${l.extra}" title="Remove">✕</button>` : ""}</td></tr>`;
       });
-      I.extra.forEach((x, i) => {
-        h += `<tr><td><button type="button" class="stk-btn-link stk-i-xdel" data-i="${i}" title="Remove">✕</button></td>
-          <td><input class="stk-i-xname" data-i="${i}" placeholder="New design name" value="${esc(x.name)}"><input class="stk-i-xart" data-i="${i}" placeholder="Artwork file / folder (optional)" value="${esc(x.artwork)}"></td>
-          <td><input class="stk-i-xamt" data-i="${i}" type="number" min="0" step="0.01" value="${esc(x.amount)}" placeholder="R"></td>
-          <td><input class="stk-i-xlist" data-i="${i}" type="number" min="0" step="0.01" value="${esc(x.listPrice)}" placeholder="R"></td></tr>`;
-      });
-      h += `</tbody></table><button type="button" class="btn-light stk-btn-light" id="stk-i-xadd">+ Add a new design</button>`;
-      h += `<div id="stk-i-ring">${ringHtml()}</div>`;
-    } else if (acc || I.newAcc) h += `<p class="stk-sub">Checking the account…</p>`;
+      h += `</tbody></table>`;
+    }
+    if (!single) h += `<button type="button" class="stk-btn-light" id="stk-i-xadd">+ Add a design without artwork</button>`;
+    const hist = I.check && I.check.history || [];
+    if (hist.length && !single) h += `<div class="stk-sub" style="margin-top:6px">ℹ️ This customer has ordered before: ${hist.map(x => esc(x.jobNo) + " (" + esc(x.product) + ")").join(", ")}.</div>`;
+    h += `<div id="stk-i-ring">${ringHtml()}</div>`;
     if (I.msg) h += `<div class="stk-msg stk-msg-error">${esc(I.msg)}</div>`;
     return h;
   }
   function ringHtml() {
     const lines = plannedLines();
     if (!lines.length) return "";
+    const prod = intakeProduct();
     return `<div class="stk-ring"><div class="stk-ring-title">Ring up in Hike as:</div>
       ${lines.map(l => {
         const disc = Number(l.listPrice) > 0 && Number(l.amount) > 0 && Number(l.amount) < Number(l.listPrice);
-        return `<div class="stk-ring-line">${esc(hikeName(intakeProduct()))} – ${esc(l.type)} → ${esc(l.credited)} <span class="stk-ring-amt">${Number(l.amount) > 0 ? money(l.amount) : "R—"}${l.design ? " · " + esc(l.design) : ""}</span>${disc ? ` <span class="stk-pill stk-pill-lapsed">Discount — awaiting manager approval</span>` : ""}</div>`;
+        return `<div class="stk-ring-line">${esc(hikeName(prod))} – ${esc(l.type || "…")} → ${esc(l.credited)} <span class="stk-ring-amt">${Number(l.amount) > 0 ? money(l.amount) : "R—"}${l.name ? " · " + esc(l.name) : ""}</span>${disc ? ` <span class="stk-pill stk-pill-lapsed">Discount — awaiting manager approval</span>` : ""}</div>`;
       }).join("")}
       <div class="stk-sub">Write the <strong>size and quantity</strong> in the Hike sale note, and put the Hike sales reference on the job.</div></div>`;
   }
@@ -733,25 +835,35 @@
   let intakeBox = null;
   function drawIntake() {
     if (!intakeBox || !document.body.contains(intakeBox)) return;
-    const q = document.activeElement && document.activeElement.id === "stk-i-q" ? document.activeElement.selectionStart : null;
+    const a = document.activeElement, keep = a && intakeBox.contains(a) && a.className ? { cls: String(a.className).split(" ")[0], k: a.dataset.k, i: a.dataset.i, id: a.id, s: a.selectionStart } : null;
     intakeBox.querySelector(".stk-i-body").innerHTML = intakeHtml();
-    if (q != null) { const el = intakeBox.querySelector("#stk-i-q"); if (el) { el.focus(); try { el.setSelectionRange(q, q); } catch (_e) { /* ignore */ } } }
+    if (keep) {
+      const sel = keep.id ? "#" + keep.id : "." + keep.cls + (keep.k ? `[data-k="${CSS.escape(keep.k)}"]` : "") + (keep.i ? `[data-i="${keep.i}"]` : "");
+      const el = intakeBox.querySelector(sel);
+      if (el) { el.focus(); try { if (keep.s != null) el.setSelectionRange(keep.s, keep.s); } catch (_e) { /* number inputs */ } }
+    }
   }
   function refreshRing() { const r = intakeBox && intakeBox.querySelector("#stk-i-ring"); if (r) r.innerHTML = ringHtml(); }
 
   function mountIntake() {
     const host = vinylHost();
     if (!host || !enabledYes()) { if (intakeBox && !host) { intakeBox.remove(); intakeBox = null; intakeReset(); I.pending = null; } return; }
-    if (intakeBox && document.body.contains(intakeBox) && intakeBox.previousElementSibling === host) return;
-    if (intakeBox) intakeBox.remove();
-    intakeReset();
-    intakeBox = document.createElement("div");
-    intakeBox.className = "stk-intake";
-    intakeBox.innerHTML = `<h4>Commission sale <span class="stk-sub">— required for Mimaki jobs: vinyl stickers, Correx boards, car magnets &amp; school labels</span></h4><div class="stk-i-body"></div>`;
-    host.insertAdjacentElement("afterend", intakeBox);
-    bindIntake();
-    drawIntake();
-    ensureAccounts();
+    if (!(intakeBox && document.body.contains(intakeBox) && intakeBox.previousElementSibling === host)) {
+      if (intakeBox) intakeBox.remove();
+      intakeReset();
+      intakeBox = document.createElement("div");
+      intakeBox.className = "stk-intake";
+      intakeBox.innerHTML = `<h4>Commission sale <span class="stk-sub">— required for Mimaki jobs: vinyl stickers, Correx boards, car magnets &amp; school labels</span></h4><div class="stk-i-body"></div>`;
+      host.insertAdjacentElement("afterend", intakeBox);
+      bindIntake();
+      drawIntake();
+    }
+    // Watch the artwork files, product and customer details.
+    const files = intakeFiles().map(fileKey).join("/"), prod = intakeProduct();
+    const cust = [intakeVal("ji-customer"), intakeVal("ji-phone"), intakeVal("ji-email")].join("|");
+    const sig = files + "#" + prod;
+    if (sig !== I.sig) { I.sig = sig; ensurePrints(); scheduleCheck(); drawIntake(); }
+    if (cust !== I.cust) { I.cust = cust; scheduleCheck(); }
   }
   function bindIntake() {
     intakeBox.addEventListener("click", async e => {
@@ -759,64 +871,51 @@
       if (t.id === "stk-i-pin-go") {
         const pin = intakeVal("stk-i-pin"); if (!pin) return;
         const res = await api("stickerAuth", { who: me(), pin: pin });
-        if (res.ok) { ss.set(PIN_KEY(me()), pin); I.msg = ""; drawIntake(); ensureAccounts(); } else { I.msg = res.error || "Wrong PIN"; drawIntake(); }
-      } else if (t.id === "stk-i-go") {
-        runSearch(intakeVal("stk-i-q"));
-      } else if (t.closest(".stk-i-pick")) {
-        I.msg = ""; I.accountId = t.closest(".stk-i-pick").dataset.id; I.newAcc = null; I.picked = {}; I.extra = []; resolve();
-      } else if (t.id === "stk-i-new") {
-        I.msg = ""; I.newAcc = { company: "" }; I.accountId = ""; I.picked = {}; I.extra = [{ name: "", artwork: "", amount: "", listPrice: "" }]; resolve();
-      } else if (t.id === "stk-i-change") {
-        I.accountId = ""; I.newAcc = null; I.decision = null; I.picked = {}; I.extra = []; if (I.searched !== null) I.results = searchAccounts(I.searched); drawIntake();
+        if (res.ok) { ss.set(PIN_KEY(me()), pin); I.msg = ""; I.checkKey = ""; drawIntake(); scheduleCheck(); } else { I.msg = res.error || "Wrong PIN"; drawIntake(); }
       } else if (t.id === "stk-i-xadd") {
-        I.extra.push({ name: "", artwork: "", amount: "", listPrice: "" }); drawIntake();
+        I.extra.push({ name: "", amount: "", listPrice: "" }); drawIntake();
       } else if (t.classList.contains("stk-i-xdel")) {
         I.extra.splice(Number(t.dataset.i), 1); drawIntake();
       }
     });
     intakeBox.addEventListener("change", e => {
-      const t = e.target;
-      if (t.id === "stk-i-web") { I.website = t.checked; if (I.accountId || I.newAcc) resolve(); else drawIntake(); }
-      else if (t.classList.contains("stk-i-d")) { if (t.checked) I.picked[t.dataset.id] = { amount: "", listPrice: "" }; else delete I.picked[t.dataset.id]; drawIntake(); }
+      if (e.target.id === "stk-i-web") { I.website = e.target.checked; drawIntake(); }
     });
     intakeBox.addEventListener("input", e => {
       const t = e.target, c = t.classList;
-      if (t.id === "stk-i-q") { I.q = t.value; return; }
-      if (t.id === "stk-i-company" && I.newAcc) { I.newAcc.company = t.value; return; }
-      if (c.contains("stk-i-amt")) I.picked[t.dataset.id].amount = t.value;
-      else if (c.contains("stk-i-list")) I.picked[t.dataset.id].listPrice = t.value;
-      else if (c.contains("stk-i-xname")) I.extra[t.dataset.i].name = t.value;
-      else if (c.contains("stk-i-xart")) I.extra[t.dataset.i].artwork = t.value;
-      else if (c.contains("stk-i-xamt")) I.extra[t.dataset.i].amount = t.value;
-      else if (c.contains("stk-i-xlist")) I.extra[t.dataset.i].listPrice = t.value;
+      if (c.contains("stk-i-amt") || c.contains("stk-i-list")) {
+        const k = t.dataset.k, field = c.contains("stk-i-amt") ? "amount" : "listPrice";
+        if (k.charAt(0) === "x" && I.extra[Number(k.slice(1))]) I.extra[Number(k.slice(1))][field] = t.value;
+        else { I.amt[k] = I.amt[k] || {}; I.amt[k][field] = t.value; }
+      } else if (c.contains("stk-i-xname")) I.extra[Number(t.dataset.i)].name = t.value;
       refreshRing();
     });
-    intakeBox.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "stk-i-q") { e.preventDefault(); runSearch(e.target.value); return; }
-      if (e.key === "Enter" && e.target.id === "stk-i-pin") { e.preventDefault(); intakeBox.querySelector("#stk-i-pin-go").click(); } });
+    intakeBox.addEventListener("keydown", e => {
+      if (e.key === "Enter" && e.target.id === "stk-i-pin") { e.preventDefault(); intakeBox.querySelector("#stk-i-pin-go").click(); }
+    });
   }
   setInterval(mountIntake, 600);
 
-  // Block "Create Job" until the sticker box is complete, and remember what to save.
+  // Block "Create Job" until the commission box is complete, and remember what to save.
   document.addEventListener("click", e => {
     const btn = e.target && e.target.closest && e.target.closest("#ji-save");
     if (!btn || !intakeBox || !vinylHost() || !enabledYes()) return;
     const errs = problems();
     if (errs.length) {
       e.preventDefault(); e.stopImmediatePropagation();
-      I.msg = "Sticker box: " + errs[0]; drawIntake();
+      I.msg = "Commission box: " + errs[0]; drawIntake();
       intakeBox.scrollIntoView({ behavior: "smooth", block: "center" });
       toast(errs[0], "error");
       return;
     }
     I.msg = "";
-    const acc = selAccount();
     const num = v => (v === "" || v == null ? "" : Number(v));
     I.pending = {
-      at: Date.now(), accountId: acc ? acc.id : "", website: I.website,
-      newAccount: acc ? null : { name: intakeVal("ji-customer"), company: (I.newAcc && I.newAcc.company) || "", phone: intakeVal("ji-phone"), email: intakeVal("ji-email") },
-      items: (acc ? (acc.designs || []).filter(d => I.picked[d.id]).map(d => ({ designId: d.id, amount: num(I.picked[d.id].amount), listPrice: num(I.picked[d.id].listPrice) })) : [])
-        .concat(I.extra.map(x => ({ newDesign: { name: x.name.trim(), artwork: x.artwork.trim(), notes: "Product: " + intakeProduct() }, amount: num(x.amount), listPrice: num(x.listPrice) }))),
-      auth: authBody(), product: intakeProduct() || "Vinyl Stickers",
+      at: Date.now(), website: I.website, product: intakeProduct() || "Vinyl Stickers",
+      customer: { name: intakeVal("ji-customer"), phone: intakeVal("ji-phone"), email: intakeVal("ji-email") },
+      items: plannedLines().map(l => ({ name: String(l.name || "").trim(), amount: num(l.amount), listPrice: num(l.listPrice),
+        fp: l.fp && l.fp.state === "done" && (l.fp.sha || l.fp.vhash) ? { fileName: l.fp.fileName, sha: l.fp.sha, vhash: l.fp.vhash, thumb: l.fp.thumb } : null })),
+      auth: authBody(),
     };
   }, true);
 
@@ -1123,6 +1222,16 @@
     }
     return urls;
   }
+  // Artwork added in Job Detail goes into the reorder-detection history (commission products only).
+  async function recordJobArtwork(job, files, urls) {
+    try {
+      const prod = String(job.inhouseType || job.product || "");
+      if (String(job.category || "") !== "In-house" || COMM_PRODUCTS.indexOf(prod) === -1) return;
+      const fps = [];
+      for (let i = 0; i < files.length; i++) fps.push(Object.assign(await fingerprintBlob(files[i], files[i].name, files[i].type), { link: urls[i] || "" }));
+      await api("stickerRecordArtwork", { jobNo: job.jobNo, product: prod, customer: { name: job.customer || "", phone: job.customerPhone || "", email: job.customerEmail || "" }, source: "Job Detail", files: fps });
+    } catch (_e) { /* history is best-effort */ }
+  }
   async function saveArtworkLinks(jobNo, joined) {
     ART.joined[jobNo] = joined;
     const upd = { artworkLink: joined, "Artwork Upload Link": joined, artworkSource: "Customer supplied now", "Artwork Source": "Customer supplied now" };
@@ -1172,6 +1281,7 @@
       const urls = await uploadMany(files, job.customer, (n, of, name) => say(`Uploading ${n} of ${of}: ${name}… keep this page open.`));
       const joined = joinLinks((isAdd ? splitLinks(job.artworkLink) : []).concat(urls));
       const ok = await saveArtworkLinks(jobNo, joined);
+      recordJobArtwork(job, files, urls);
       say(ok ? `✅ ${urls.length} file${urls.length === 1 ? "" : "s"} ${isAdd ? "added" : "uploaded"} — this job now has ${splitLinks(joined).length} artwork file${splitLinks(joined).length === 1 ? "" : "s"}.` : "Uploaded, but the link didn't save. Try again.");
       if (fileEl) fileEl.value = "";
       try { render(); } catch (_e) { /* ignore */ }
@@ -1269,10 +1379,10 @@
     return p;
   };
   async function saveLines(p) {
-    const body = Object.assign({}, p.auth, { jobNo: p.jobNo, orderNo: p.orderNo, accountId: p.accountId, website: p.website, newAccount: p.newAccount, items: p.items, note: "Product: " + (p.product || "Vinyl Stickers") });
+    const body = Object.assign({}, p.auth, { v: 2, jobNo: p.jobNo, orderNo: p.orderNo, website: p.website, product: p.product, customer: p.customer, items: p.items });
     let res = await api("stickerSaveLines", body);
     if (!res.ok && !res.authFailed) res = await api("stickerSaveLines", body); // one retry for a cold server
-    intakeReset(); S.accountsLoaded = false;
+    intakeReset();
     ringModal(p, res);
   }
   function ringModal(p, res) {
@@ -1280,11 +1390,11 @@
     m.className = "modal-overlay stk-modal stk-ring-modal"; m.style.zIndex = "10050";
     const ok = res && res.ok, lines = ok ? res.data.lines : [];
     m.innerHTML = `<div class="modal-card" style="max-width:560px;width:94vw">
-      <div class="modal-title">${ok ? "Ring this up in Hike" : "Sticker commission NOT saved"}</div>
+      <div class="modal-title">${ok ? "Ring this up in Hike" : "Commission NOT saved"}</div>
       ${ok ? `<p class="stk-sub">Job ${esc(p.jobNo)}${p.orderNo ? " · Order " + esc(p.orderNo) : ""}</p>
-        ${lines.map(l => `<div class="stk-ring-line big">${esc(hikeName(p.product))} – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div></div>`).join("")}
+        ${lines.map(l => `<div class="stk-ring-line big">${esc(hikeName(p.product))} – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div>${l.reason ? `<div class="stk-ring-why">${l.flag === "possible" ? "⚠ " : ""}${esc(l.reason)}</div>` : ""}</div>`).join("")}
         <ol class="stk-steps"><li>Ring up the product and variant shown above.</li><li>Write the <strong>size and quantity</strong> in the Hike sale note.</li><li>Put the <strong>Hike sales reference</strong> on the job and mark it Paid — commission only counts once paid.</li></ol>`
-      : `<p>The job ${esc(p.jobNo)} was created, but the sticker details didn't save: <strong>${esc((res && res.error) || "unknown error")}</strong>.</p><p>Tell Wesley or Natasché so they can add it, and note the Job # above.</p>`}
+      : `<p>The job ${esc(p.jobNo)} was created, but the commission details didn't save: <strong>${esc((res && res.error) || "unknown error")}</strong>.</p><p>Tell Wesley or Natasché so they can add it, and note the Job # above.</p>`}
       <div class="stk-row" style="justify-content:flex-end"><button type="button" class="btn-primary" id="stk-ring-ok">Done</button></div></div>`;
     document.body.appendChild(m);
     m.querySelector("#stk-ring-ok").addEventListener("click", () => m.remove());
@@ -1460,18 +1570,34 @@
   function adminTabs() {
     const n = R.queue ? R.queue.length : null;
     const b = (id, label) => `<button type="button" class="stk-tab${R.view === id ? " on" : ""}" data-view="${id}">${label}</button>`;
-    return `<div class="stk-tabs">${b("accounts", "Accounts")}${b("review", "Review queue" + (n ? ` <span class="stk-badge">${n}</span>` : ""))}${b("report", "Commission report")}</div>`;
+    return `<div class="stk-tabs">${b("accounts", "⚙️ Settings")}${b("review", "Review queue" + (n ? ` <span class="stk-badge">${n}</span>` : ""))}${b("report", "Commission report")}</div>`;
   }
 
   // ---------------------------------------------------------------- review
+  const FLAG_TEXT = { possible: "⚠ Possibly printed before", "no-artwork": "⚠ No artwork was checked", "late-match": "⚠ Artwork added later matches an old job", "customer-before": "ℹ Customer ordered before", "late-checked": "Artwork added later — no match" };
+  const needsLook = l => !!l.discount || /Check:\s*(possible|no-artwork|late-match)/.test(String(l.notes || ""));
+  function checkFlag(l) {
+    const m = /Check:\s*([a-z-]+)/.exec(String(l.notes || ""));
+    const why = String(l.reviewNote || "").split(" | ").filter(x => x && !/^Discount below/.test(x)).join(" · ");
+    return (m && FLAG_TEXT[m[1]] ? `<div class="stk-flag">${FLAG_TEXT[m[1]]}</div>` : "") + (why ? `<div class="stk-sub stk-why">${esc(why)}</div>` : "");
+  }
+  function artEvidence(l) {
+    const art = (l.art || []).filter(a => a.thumb || (a.match && a.match.thumb));
+    if (!art.length) return "";
+    return `<div class="stk-evidence">${art.map(a => `<div class="stk-ev-pair">
+        <figure>${a.thumb ? `<img class="stk-ev-img" src="${esc(a.thumb)}" alt="">` : `<span class="stk-ev-img stk-thumb-none">📄</span>`}<figcaption>This job</figcaption></figure>
+        ${a.match ? `<span class="stk-ev-vs">${a.match.exact ? "= same file" : "≈ " + Math.max(0, 100 - Math.round(Number(a.match.dist) * 100 / 64)) + "% alike"}</span>
+        <figure>${a.match.thumb ? `<img class="stk-ev-img" src="${esc(a.match.thumb)}" alt="">` : `<span class="stk-ev-img stk-thumb-none">📄</span>`}<figcaption><a href="#" class="stk-job" data-job="${esc(a.match.jobNo)}">${esc(a.match.jobNo)}</a> · ${esc(a.match.customer || "")}<br>${esc(a.match.date || "")}</figcaption></figure>` : `<span class="stk-ev-vs">no earlier match</span>`}
+      </div>`).join("")}</div>`;
+  }
   function reviewCard() {
     if (R.loadingQ && !R.queue) return `<section class="panel stk-card"><p class="stk-sub">Loading review queue…</p></section>`;
     if (R.queueErr) return `<section class="panel stk-card"><div class="stk-msg stk-msg-error">${esc(R.queueErr)}</div></section>`;
     const q = (R.queue || []).slice().sort((a, b) => (b.discount - a.discount) || String(a.captured).localeCompare(String(b.captured)));
     let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>Review queue</h4>
-      <div class="stk-sub">Every sticker sale credited to a staff member waits here for an admin. Approved lines count towards commission once the job is <strong>Paid</strong> with a Hike sales reference. Shop sales are approved automatically.</div></div>
+      <div class="stk-sub">Every Mimaki sale credited to a staff member waits here for an admin. Lines marked ⚠ need a closer look — compare the artwork pictures side by side; use <strong>Edit</strong> to switch New ↔ Reorder. Approved lines count towards commission once the job is <strong>Paid</strong> with a Hike sales reference. Shop sales are approved automatically.</div></div>
       <button type="button" class="stk-btn-light" id="stk-q-refresh">↻ Refresh</button></div>`;
-    if (!q.length) return h + `<div class="stk-empty-box">✅ Nothing waiting — all sticker sales have been reviewed.</div></section>`;
+    if (!q.length) return h + `<div class="stk-empty-box">✅ Nothing waiting — all commission sales have been reviewed.</div></section>`;
     const dc = q.filter(l => l.discount).length;
     h += `<div class="stk-count">${q.length} line${q.length === 1 ? "" : "s"} waiting${dc ? ` · <strong style="color:#9f3f08">${dc} with a discount</strong> (need Wesley or Natasché's OK)` : ""}</div>
       <div class="stk-table-wrap"><table class="stk-table"><thead><tr><th>Captured</th><th>Job</th><th>Customer · design</th><th>Type</th><th>Credited to</th><th>Amount</th><th>Paid?</th><th></th></tr></thead><tbody>`;
@@ -1480,8 +1606,8 @@
       h += `<tr class="${l.discount ? "stk-disc-row" : ""}">
         <td class="stk-nowrap">${esc(String(l.captured).slice(0, 10))}<div class="stk-sub">by ${esc(l.capturedBy || "?")}</div></td>
         <td class="stk-nowrap"><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a>${l.orderNo && l.orderNo !== l.jobNo ? `<div class="stk-sub">Order ${esc(l.orderNo)}</div>` : ""}</td>
-        <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div></td>
-        <td><span class="stk-pill ${l.type === "New" ? "stk-pill-new" : "stk-pill-re"}">${esc(l.type)}</span></td>
+        <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div>${artEvidence(l)}</td>
+        <td><span class="stk-pill ${l.type === "New" ? "stk-pill-new" : "stk-pill-re"}">${esc(l.type)}</span>${checkFlag(l)}</td>
         <td class="stk-strong">${esc(l.credited)}</td>
         <td class="stk-nowrap">${rand(l.amount)}${l.discount ? `<div class="stk-disc">Discounted from ${rand(l.listPrice)} (−${rand(l.listPrice - l.amount)})</div>` : ""}${l.reprint ? `<div class="stk-sub">Reprint −${rand(l.reprint)}</div>` : ""}</td>
         <td>${l.paid ? `<span class="stk-pill stk-pill-active">Paid</span><div class="stk-sub">${esc(l.salesRef || "")}</div>` : `<span class="stk-pill stk-pill-lapsed">Not yet</span><div class="stk-sub">${esc(l.jobStatus || "")}</div>`}</td>
@@ -1500,7 +1626,8 @@
           <div class="stk-inline-btns"><button type="button" class="stk-btn-danger stk-qr-go" data-id="${esc(l.id)}">Reject line</button><button type="button" class="stk-btn-light stk-q-cancel">Cancel</button></div></div></td></tr>`;
     });
     h += `</tbody></table></div>`;
-    if (q.length > 1) h += `<div class="stk-row" style="justify-content:flex-end"><button type="button" class="stk-btn-light" id="stk-q-okall">Approve all ${q.filter(l => !l.discount).length} without a discount</button></div>`;
+    const easy = q.filter(l => !needsLook(l)).length;
+    if (q.length > 1 && easy) h += `<div class="stk-row" style="justify-content:flex-end"><button type="button" class="stk-btn-light" id="stk-q-okall">Approve all ${easy} without a discount or ⚠ warning</button></div>`;
     return h + `</section>`;
   }
 
@@ -1592,7 +1719,7 @@
       if (await review(b.dataset.id, "Rejected", { note: note })) { setMsg("Rejected.", "ok"); R.rejectId = ""; R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
     })));
     on("#stk-q-okall", "click", () => run(async () => {
-      const ids = R.queue.filter(l => !l.discount).map(l => l.id);
+      const ids = R.queue.filter(l => !needsLook(l)).map(l => l.id);
       let n = 0;
       for (const id of ids) { if (await review(id, "Approved")) { n++; R.queue = R.queue.filter(l => l.id !== id); } else break; }
       if (n) setMsg(`Approved ${n} line${n === 1 ? "" : "s"}.`, "ok");
@@ -1651,13 +1778,13 @@
   }
   function staffTabs() {
     const b = (id, label) => `<button type="button" class="stk-tab${R.view === id ? " on" : ""}" data-sview="${id}">${label}</button>`;
-    return `<div class="stk-tabs">${b("mine", "💰 My commission")}${b("accounts", "Sticker accounts")}</div>`;
+    return `<div class="stk-tabs">${b("mine", "💰 My commission")}</div>`;
   }
   function myCard() {
     const cycles = cycleList();
     if (!M.month) M.month = cycles[0];
     const d = M.data;
-    let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>My sticker commission</h4>
+    let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>My commission</h4>
       <div class="stk-sub">${esc(me())} · cycles run from the 23rd to the 22nd and are paid with that month's salary</div></div>
       <div class="stk-row"><select id="stk-m-month">${cycles.map(c => `<option value="${c}"${c === M.month ? " selected" : ""}>${esc(cycleLabel(c))}${c === cycleOf(todayStr()) ? " (current)" : ""}</option>`).join("")}</select>
       <button type="button" class="stk-btn-light" id="stk-m-refresh">↻</button></div></div>`;
@@ -1825,6 +1952,21 @@
   .stk-art-item{display:flex;align-items:center;gap:8px}
   .stk-art-item .stk-btn-link{background:none;border:0;color:#c62828;cursor:pointer;font-weight:700}
   #vq-queue-ready{display:none!important}
+  .stk-i-who{font-size:13px;margin:4px 0 8px}
+  .stk-i-file{display:flex;align-items:center;gap:8px;max-width:260px}
+  .stk-thumb{width:48px;height:48px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:#fff;flex:none;display:inline-flex;align-items:center;justify-content:center}
+  .stk-thumb-sm{width:36px;height:36px}
+  .stk-thumb-none{font-size:20px;color:var(--muted)}
+  .stk-verdict{display:flex;gap:8px;align-items:flex-start}
+  .stk-match{display:flex;flex-direction:column;align-items:center;gap:2px}
+  .stk-flag{color:#9f3f08;font-weight:700;font-size:12px;margin-top:3px}
+  .stk-why{max-width:280px}
+  .stk-ring-why{font-size:12px;opacity:.85;margin-top:2px}
+  .stk-evidence{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+  .stk-ev-pair{display:flex;align-items:center;gap:8px}
+  .stk-ev-pair figure{margin:0;text-align:center;font-size:11px;color:var(--muted)}
+  .stk-ev-img{width:84px;height:84px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff;display:inline-flex;align-items:center;justify-content:center}
+  .stk-ev-vs{font-size:12px;font-weight:700;color:#334;white-space:nowrap;min-width:84px;text-align:center}
   .stk-art-btns{display:inline-flex;flex-wrap:wrap;gap:6px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
