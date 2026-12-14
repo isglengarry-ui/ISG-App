@@ -1169,6 +1169,26 @@
     } finally { ART.active--; }
   }, true);
 
+
+  // ======================================================================
+  // No automatic Mimaki "batching": vinyl jobs stay Ready (they still show in
+  // the Mimaki Queue) until staff mark them In Production.
+  // ======================================================================
+  const VINYL_BATCH = "Batched (Vinyl Print Run)";
+  if (typeof saveJobChanges === "function") {
+    const origSave = saveJobChanges;
+    window.saveJobChanges = function (jobNo, updates, options) {
+      if (updates && updates.systemStatus === VINYL_BATCH && options && options.skipAutoQueue) return Promise.resolve(true);
+      return origSave.apply(this, arguments);
+    };
+  }
+  if (typeof getStatusOptionsForJob_ === "function") {
+    const origOpts = getStatusOptionsForJob_;
+    window.getStatusOptionsForJob_ = function (job) {
+      const cur = String((job && job.status) || "");
+      return origOpts(job).filter(st => st !== VINYL_BATCH || st === cur);
+    };
+  }
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
     if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
@@ -1793,6 +1813,7 @@
   .stk-art-list{display:flex;flex-direction:column;gap:4px}
   .stk-art-item{display:flex;align-items:center;gap:8px}
   .stk-art-item .stk-btn-link{background:none;border:0;color:#c62828;cursor:pointer;font-weight:700}
+  #vq-queue-ready{display:none!important}
   .stk-art-btns{display:inline-flex;flex-wrap:wrap;gap:6px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
