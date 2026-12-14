@@ -816,7 +816,6 @@
     if (!single) h += `<button type="button" class="stk-btn-light" id="stk-i-xadd">+ Add a design without artwork</button>`;
     const hist = I.check && I.check.history || [];
     if (hist.length && !single) h += `<div class="stk-sub" style="margin-top:6px">ℹ️ This customer has ordered before: ${hist.map(x => esc(x.jobNo) + " (" + esc(x.product) + ")").join(", ")}.</div>`;
-    h += `<div id="stk-i-ring">${ringHtml()}</div>`;
     if (I.msg) h += `<div class="stk-msg stk-msg-error">${esc(I.msg)}</div>`;
     return h;
   }
@@ -1390,10 +1389,10 @@
     m.className = "modal-overlay stk-modal stk-ring-modal"; m.style.zIndex = "10050";
     const ok = res && res.ok, lines = ok ? res.data.lines : [];
     m.innerHTML = `<div class="modal-card" style="max-width:560px;width:94vw">
-      <div class="modal-title">${ok ? "Ring this up in Hike" : "Commission NOT saved"}</div>
+      <div class="modal-title">${ok ? "Commission saved" : "Commission NOT saved"}</div>
       ${ok ? `<p class="stk-sub">Job ${esc(p.jobNo)}${p.orderNo ? " · Order " + esc(p.orderNo) : ""}</p>
-        ${lines.map(l => `<div class="stk-ring-line big">${esc(hikeName(p.product))} – ${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div>${l.reason ? `<div class="stk-ring-why">${l.flag === "possible" ? "⚠ " : ""}${esc(l.reason)}</div>` : ""}</div>`).join("")}
-        <ol class="stk-steps"><li>Ring up the product and variant shown above.</li><li>Write the <strong>size and quantity</strong> in the Hike sale note.</li><li>Put the <strong>Hike sales reference</strong> on the job and mark it Paid — commission only counts once paid.</li></ol>`
+        ${lines.map(l => `<div class="stk-ring-line">${esc(l.type)} → ${esc(l.credited)}<div class="stk-ring-amt">${money(l.amount)}${l.design ? " · " + esc(l.design) : ""}${l.discount ? " · <span class='stk-pill stk-pill-lapsed'>Discount — awaiting manager approval</span>" : ""}</div>${l.reason ? `<div class="stk-ring-why">${l.flag === "possible" ? "⚠ " : ""}${esc(l.reason)}</div>` : ""}</div>`).join("")}
+        <p class="stk-sub">Put the <strong>Hike sales reference</strong> on the job and mark it Paid — commission only counts once paid.</p>`
       : `<p>The job ${esc(p.jobNo)} was created, but the commission details didn't save: <strong>${esc((res && res.error) || "unknown error")}</strong>.</p><p>Tell Wesley or Natasché so they can add it, and note the Job # above.</p>`}
       <div class="stk-row" style="justify-content:flex-end"><button type="button" class="btn-primary" id="stk-ring-ok">Done</button></div></div>`;
     document.body.appendChild(m);
