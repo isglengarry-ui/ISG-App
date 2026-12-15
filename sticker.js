@@ -1612,12 +1612,12 @@
         <td>${l.paid ? `<span class="stk-pill stk-pill-active">Paid</span><div class="stk-sub">${esc(l.salesRef || "")}</div>` : `<span class="stk-pill stk-pill-lapsed">Not yet</span><div class="stk-sub">${esc(l.jobStatus || "")}</div>`}</td>
         <td class="stk-nowrap">${editing || rejecting ? "" : `<button type="button" class="btn-primary stk-q-ok" data-id="${esc(l.id)}">Approve</button>
           <button type="button" class="stk-btn-light stk-q-edit" data-id="${esc(l.id)}">Edit</button>
+          <button type="button" class="stk-btn-light stk-l-reprint" data-id="${esc(l.id)}" title="A reprint was needed: no commission on this sale">Reprint</button>
           <button type="button" class="stk-btn-light stk-q-rej" data-id="${esc(l.id)}">Reject</button>`}</td></tr>`;
       if (editing) h += `<tr class="stk-sub-row"><td colspan="8"><div class="stk-inline">
           <label>Type<select id="stk-qe-type"><option${l.type === "New" ? " selected" : ""}>New</option><option${l.type === "Reorder" ? " selected" : ""}>Reorder</option></select></label>
           <label>Credited to<select id="stk-qe-cred">${ownerOptions().map(o => `<option${o === l.credited ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></label>
           <label>Amount (incl VAT)<input id="stk-qe-amt" type="number" step="0.01" min="0" value="${esc(l.amount)}"></label>
-          <label>Reprint deduction<input id="stk-qe-rp" type="number" step="0.01" min="0" value="${esc(l.reprint || "")}" placeholder="R0 (staff error only)"></label>
           <label style="flex:1;min-width:200px">Note (optional)<input id="stk-qe-note" placeholder="Why it was changed"></label>
           <div class="stk-inline-btns"><button type="button" class="btn-primary stk-qe-save" data-id="${esc(l.id)}">Save &amp; approve</button><button type="button" class="stk-btn-light stk-q-cancel">Cancel</button></div></div></td></tr>`;
       if (rejecting) h += `<tr class="stk-sub-row"><td colspan="8"><div class="stk-inline">
@@ -1672,20 +1672,25 @@
     h += `</tbody></table></div>`;
     // counted lines
     const lines = (rep.lines || []).filter(l => !who || l.credited === who);
-    h += `<details class="stk-lines"${who ? " open" : ""}><summary>${who ? esc(who) + "'s sales counted" : "Lines counted"} (${lines.length})</summary>${lines.length ? linesTable(lines) : `<p class="stk-sub">None yet.</p>`}</details>`;
+    h += `<details class="stk-lines"${who ? " open" : ""}><summary>${who ? esc(who) + "'s sales counted" : "Lines counted"} (${lines.length})</summary>${lines.length ? linesTable(lines, false, "counted") : `<p class="stk-sub">None yet.</p>`}</details>`;
     const rej = (rep.rejected || []).filter(l => !who || l.credited === who);
-    if (rej.length) h += `<details class="stk-lines"><summary>Rejected (${rej.length})</summary>${linesTable(rej, true)}</details>`;
+    if (rej.length) h += `<details class="stk-lines"><summary>Rejected (${rej.length})</summary>${linesTable(rej, true, "rejected")}</details>`;
     h += `<div class="stk-row" style="justify-content:space-between;margin-top:12px">
       <button type="button" class="stk-btn-light" id="stk-r-csv">⬇ Export for payroll (CSV)</button>
       ${closed ? `<button type="button" class="stk-btn-light" id="stk-r-reopen">Reopen cycle</button>`
                : ended ? `<button type="button" class="btn-primary" id="stk-r-close"${rep.awaiting && rep.awaiting.length ? " disabled title=\"Review the waiting lines first\"" : ""}>Close cycle &amp; lock figures</button>` : `<span class="stk-sub">You can close this cycle after ${esc(rep.range.end)}.</span>`}</div>`;
     return h + `</section>`;
   }
-  function linesTable(lines, showNote) {
-    return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Hike ref</th><th>Customer · design</th><th>Type</th><th>Credited</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
+  function lineActions(l, kind) {
+    if (kind === "counted") return `<td class="stk-nowrap"><button type="button" class="stk-btn-light stk-l-reprint" data-id="${esc(l.id)}" title="A reprint was needed: no commission on this sale">Reprint</button> <button type="button" class="stk-btn-light stk-l-unapprove" data-id="${esc(l.id)}" title="Send back to the Review queue">Unapprove</button></td>`;
+    if (kind === "rejected") return `<td class="stk-nowrap"><button type="button" class="stk-btn-light stk-l-unapprove" data-id="${esc(l.id)}" title="Send back to the Review queue">Back to review</button></td>`;
+    return "";
+  }
+  function linesTable(lines, showNote, kind) {
+    return `<div class="stk-table-wrap"><table class="stk-table stk-mini"><thead><tr><th>Paid</th><th>Job</th><th>Hike ref</th><th>Customer · design</th><th>Type</th><th>Credited</th><th>Amount</th>${showNote ? "<th>Reason</th>" : ""}${kind ? "<th></th>" : ""}</tr></thead><tbody>${lines.map(l => `<tr>
       <td class="stk-nowrap">${esc(l.date)}${l.dateEstimated ? "*" : ""}</td><td><a href="#" class="stk-job" data-job="${esc(l.jobNo)}">${esc(l.jobNo)}</a></td><td>${esc(l.salesRef || "")}</td>
       <td class="stk-wrap">${esc(l.customer)}<div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div></td><td>${esc(l.type)}</td><td>${esc(l.credited)}</td>
-      <td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+      <td class="stk-nowrap">${rand(l.amount)}${l.reprint ? `<div class="stk-sub">−${rand(l.reprint)} reprint</div>` : ""}</td>${showNote ? `<td class="stk-wrap">${esc(l.reviewNote)}</td>` : ""}${kind ? lineActions(l, kind) : ""}</tr>`).join("")}</tbody></table></div>`;
   }
 
   async function review(id, decision, extra) {
@@ -1705,11 +1710,29 @@
     root.querySelectorAll(".stk-q-ok").forEach(b => b.addEventListener("click", () => run(async () => {
       if (await review(b.dataset.id, "Approved")) { setMsg("Approved.", "ok"); R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
     })));
+    root.querySelectorAll(".stk-l-reprint").forEach(b => b.addEventListener("click", () => run(async () => {
+      if (!window.confirm("Mark this sale as a reprint? No commission will be paid on it.")) return;
+      if (await review(b.dataset.id, "Rejected", { note: "Reprint needed - no commission" })) {
+        setMsg("Marked as a reprint. No commission on that sale.", "ok");
+        if (R.queue) R.queue = R.queue.filter(l => l.id !== b.dataset.id);
+        if (R.view === "report") await loadReport();
+      }
+    })));
+    root.querySelectorAll(".stk-l-unapprove").forEach(b => b.addEventListener("click", () => run(async () => {
+      const rep = R.report || {}, all = [].concat(rep.lines || [], rep.rejected || [], rep.awaiting || []);
+      const ln = all.find(x => x.id === b.dataset.id);
+      const keep = String((ln && ln.reviewNote) || "").split(" | ").filter(x => x && !/^Reprint needed|^Changed:/.test(x)).join(" | ");
+      if (await review(b.dataset.id, "Pending", { note: keep })) {
+        setMsg("Sent back to the Review queue.", "ok");
+        R.queue = null;
+        await loadReport();
+      }
+    })));
     root.querySelectorAll(".stk-q-edit").forEach(b => b.addEventListener("click", () => { R.editId = b.dataset.id; R.rejectId = ""; draw(); }));
     root.querySelectorAll(".stk-q-rej").forEach(b => b.addEventListener("click", () => { R.rejectId = b.dataset.id; R.editId = ""; draw(); const el = root.querySelector("#stk-qr-note"); if (el) el.focus(); }));
     root.querySelectorAll(".stk-q-cancel").forEach(b => b.addEventListener("click", () => { R.editId = ""; R.rejectId = ""; draw(); }));
     root.querySelectorAll(".stk-qe-save").forEach(b => b.addEventListener("click", () => run(async () => {
-      const updates = { type: val("#stk-qe-type"), credited: val("#stk-qe-cred"), amount: val("#stk-qe-amt"), reprint: val("#stk-qe-rp") || 0 };
+      const updates = { type: val("#stk-qe-type"), credited: val("#stk-qe-cred"), amount: val("#stk-qe-amt") };
       if (await review(b.dataset.id, "Approved", { updates: updates, note: val("#stk-qe-note") })) { setMsg("Saved and approved.", "ok"); R.editId = ""; R.queue = R.queue.filter(l => l.id !== b.dataset.id); }
     })));
     root.querySelectorAll(".stk-qr-go").forEach(b => b.addEventListener("click", () => run(async () => {
@@ -1813,7 +1836,7 @@
     h += `<h4 style="margin:14px 0 4px">Approved sales (${lines.length})</h4>` + (lines.length ? myLines(lines) : `<p class="stk-sub">No approved sales in this cycle yet.</p>`);
     if (aw.length) h += `<h4 style="margin:14px 0 4px">Waiting for approval (${aw.length})</h4><p class="stk-sub">Paid, but a manager still needs to approve them before they count.</p>` + myLines(aw);
     if (rj.length) h += `<h4 style="margin:14px 0 4px">Not approved (${rj.length})</h4>` + myLines(rj, true);
-    h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, reprinted, or a discount isn't approved). Only paid, approved Mimaki sales count: vinyl stickers, Correx boards, car magnets and school labels (not canvas prints).</div>`;
+    h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, has to be reprinted, or a discount isn't approved). A sale that has to be reprinted earns no commission. Only paid, approved Mimaki sales count: vinyl stickers, Correx boards, car magnets and school labels (not canvas prints).</div>`;
     return h + `</section>`;
   }
   function myLines(lines, showNote) {
