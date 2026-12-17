@@ -1309,6 +1309,57 @@
       return origOpts(job).filter(st => st !== VINYL_BATCH || st === cur);
     };
   }
+
+  // ======================================================================
+  // Job value / staff changes show straight away after Save (the app only
+  // updated them after the next refresh, so it looked like nothing saved).
+  // DTF: after artwork approval the job goes to Ready (to be ordered from
+  // Customisable), not In Production.
+  // ======================================================================
+  if (typeof applyLocalJobUpdates_ === "function") {
+    const origApply = applyLocalJobUpdates_;
+    window.applyLocalJobUpdates_ = function (job, updates) {
+      const next = origApply.apply(this, arguments);
+      const u = updates || {};
+      const v = u["Job Value (R)"] !== undefined ? u["Job Value (R)"] : u.value;
+      if (v !== undefined && v !== "") { const n = Number(v); if (isFinite(n)) next.jobValue = n; }
+      if (u["Staff Responsible"] !== undefined) next.staff = String(u["Staff Responsible"] || "");
+      if (u["Payment Method"] !== undefined) next.paymentMethod = String(u["Payment Method"] || "");
+      return next;
+    };
+  }
+  const isInhouseDtf = j => j && String(j.category || "") === "In-house" && typeof isDtfJob_ === "function" && isDtfJob_(j);
+  const DTF_TO_READY_FROM = ["Waiting Payment", "Waiting Artwork", "Awaiting Artwork Approval", "Awaiting Hard Proof Approval"];
+  if (typeof getNextStatuses_ === "function") {
+    const origNext = getNextStatuses_;
+    window.getNextStatuses_ = function (job) {
+      const out = origNext.apply(this, arguments);
+      if (!isInhouseDtf(job) || DTF_TO_READY_FROM.indexOf(String(job.status || "")) === -1) return out;
+      return out.map(x => (x === "In Production" ? "Ready" : x));
+    };
+  }
+  if (typeof buildJobPipeline_ === "function") {
+    const origPipe = buildJobPipeline_;
+    window.buildJobPipeline_ = function (job) {
+      const r = origPipe.apply(this, arguments);
+      if (!isInhouseDtf(job) || r.pipeline.indexOf("Ready") !== -1) return r;
+      const i = r.pipeline.indexOf("In Production");
+      if (i === -1) return r;
+      const pipeline = r.pipeline.slice(0, i).concat(["Ready"], r.pipeline.slice(i));
+      return { pipeline: pipeline, currentIdx: pipeline.indexOf(String(job.status || "").trim()) };
+    };
+  }
+  if (typeof handlePillAction_ === "function") {
+    const origPill = handlePillAction_;
+    window.handlePillAction_ = function (toStatus, job, panel) {
+      if (toStatus === "Ready" && isInhouseDtf(job) && ["Waiting Artwork", "Waiting Approval", "Awaiting Artwork Approval", "Awaiting Hard Proof Approval"].indexOf(String(job.status || "")) !== -1) {
+        try { addCommLogEntryLocal_(job, "Status", "Artwork approved by " + (state.staffName || "?")); } catch (_e) { /* ignore */ }
+        if (!panel && typeof closeJobPanel_ === "function") closeJobPanel_();
+        return optimisticPillUpdate_(job, { systemStatus: "Ready", customerApproved: true }, panel);
+      }
+      return origPill.apply(this, arguments);
+    };
+  }
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
     if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
@@ -1674,6 +1725,8 @@
     const lines = (rep.lines || []).filter(l => !who || l.credited === who);
     h += `<details class="stk-lines"${who ? " open" : ""}><summary>${who ? esc(who) + "'s sales counted" : "Lines counted"} (${lines.length})</summary>${lines.length ? linesTable(lines, false, "counted") : `<p class="stk-sub">None yet.</p>`}</details>`;
     const rej = (rep.rejected || []).filter(l => !who || l.credited === who);
+    const unp = (rep.unpaid || []).filter(l => !who || l.credited === who);
+    if (unp.length) h += `<details class="stk-lines"${who ? " open" : ""}><summary>Waiting for payment (${unp.length})</summary><p class="stk-sub">Not counted yet. These count once the job is marked Paid with a Hike sales reference.</p>${linesTable(unp.map(l => Object.assign({}, l, { date: l.approval === "Approved" ? "Approved" : "Not reviewed" })), false, "")}</details>`;
     if (rej.length) h += `<details class="stk-lines"><summary>Rejected (${rej.length})</summary>${linesTable(rej, true, "rejected")}</details>`;
     h += `<div class="stk-row" style="justify-content:space-between;margin-top:12px">
       <button type="button" class="stk-btn-light" id="stk-r-csv">⬇ Export for payroll (CSV)</button>
@@ -1832,9 +1885,10 @@
       <div class="stk-sub">${nextAt ? `Sell <strong>${rand(p.toNextTier)}</strong> more (ex VAT) in New stickers to reach <strong>${p.nextTierRate}%</strong> on <em>all</em> your New sales this cycle.` : `🎉 You're on the top tier — ${t.rateTier3}% on all your New sales this cycle.`}
         Reorders earn ${t.rateReorder}%.</div>
       <div class="stk-tierkey"><span${p.tier === 1 ? ' class="on"' : ""}>Up to ${rand(t.tier2From - 1)}: ${t.rateTier1}%</span><span${p.tier === 2 ? ' class="on"' : ""}>${rand(t.tier2From)} – ${rand(t.tier3From - 1)}: ${t.rateTier2}%</span><span${p.tier === 3 ? ' class="on"' : ""}>${rand(t.tier3From)}+: ${t.rateTier3}%</span></div></div>`;
-    const lines = d.lines || [], aw = d.awaiting || [], rj = d.rejected || [];
+    const lines = d.lines || [], aw = d.awaiting || [], rj = d.rejected || [], up = d.unpaid || [];
     h += `<h4 style="margin:14px 0 4px">Approved sales (${lines.length})</h4>` + (lines.length ? myLines(lines) : `<p class="stk-sub">No approved sales in this cycle yet.</p>`);
     if (aw.length) h += `<h4 style="margin:14px 0 4px">Waiting for approval (${aw.length})</h4><p class="stk-sub">Paid, but a manager still needs to approve them before they count.</p>` + myLines(aw);
+    if (up.length) h += `<h4 style="margin:14px 0 4px">Waiting for payment (${up.length})</h4><p class="stk-sub">These count once the job is marked Paid with a Hike sales reference.</p>` + myLines(up.map(l => Object.assign({}, l, { date: "Not paid" })));
     if (rj.length) h += `<h4 style="margin:14px 0 4px">Not approved (${rj.length})</h4>` + myLines(rj, true);
     h += `<div class="stk-my-note">ℹ️ <strong>Please note:</strong> amounts shown are <strong>before tax</strong>. Commission is added to your salary for this cycle and is subject to PAYE and any other statutory deductions, so the amount you receive will be less. Figures can still change until the cycle is closed (for example if a sale is refunded, has to be reprinted, or a discount isn't approved). A sale that has to be reprinted earns no commission. Only paid, approved Mimaki sales count: vinyl stickers, Correx boards, car magnets and school labels (not canvas prints).</div>`;
     return h + `</section>`;
