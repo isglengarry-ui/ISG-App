@@ -1740,7 +1740,9 @@
     h += `<div class="stk-row" style="justify-content:space-between;margin-top:12px">
       <button type="button" class="stk-btn-light" id="stk-r-csv">⬇ Export for payroll (CSV)</button>
       ${closed ? `<button type="button" class="stk-btn-light" id="stk-r-reopen">Reopen cycle</button>`
-               : ended ? `<button type="button" class="btn-primary" id="stk-r-close"${rep.awaiting && rep.awaiting.length ? " disabled title=\"Review the waiting lines first\"" : ""}>Close cycle &amp; lock figures</button>` : `<span class="stk-sub">You can close this cycle after ${esc(rep.range.end)}.</span>`}</div>`;
+               : ended ? `<button type="button" class="btn-primary" id="stk-r-close">Close cycle &amp; lock figures</button>` : `<span class="stk-sub">You can close this cycle after ${esc(rep.range.end)}.</span>`}</div>`;
+    if (!closed && ended && rep.awaiting && rep.awaiting.length) h += `<div class="stk-msg stk-msg-warn" style="margin-top:8px">${rep.awaiting.length} sale${rep.awaiting.length === 1 ? " paid in this cycle still needs" : "s paid in this cycle still need"} approving or rejecting before it can be closed: ${rep.awaiting.map(l => esc(l.jobNo) + " (" + esc(l.credited) + ")").join(", ")}. <button type="button" class="stk-btn-light" id="stk-r-goreview">Review them now</button></div>`;
+    if (R.closeMsg) h += `<div class="stk-msg stk-msg-${R.closeMsg.t}" style="margin-top:8px">${esc(R.closeMsg.m)}</div>`;
     return h + `</section>`;
   }
   function lineActions(l, kind) {
@@ -1809,7 +1811,7 @@
       if (n) setMsg(`Approved ${n} line${n === 1 ? "" : "s"}.`, "ok");
     }));
     // report
-    on("#stk-r-month", "change", e => { R.month = e.target.value; R.report = null; R.cancelFor = ""; loadReport(); });
+    on("#stk-r-month", "change", e => { R.closeMsg = null; R.month = e.target.value; R.report = null; R.cancelFor = ""; loadReport(); });
     on("#stk-r-refresh", "click", loadReport);
     root.querySelectorAll(".stk-pay").forEach(b => b.addEventListener("click", () => { R.person = b.dataset.person; R.cancelFor = ""; draw(); }));
     root.querySelectorAll(".stk-r-cancel").forEach(b => b.addEventListener("click", () => { R.cancelFor = b.dataset.p; draw(); }));
@@ -1826,10 +1828,12 @@
       if (!res.ok) { setMsg(res.error, "error"); return; }
       setMsg(`${b.dataset.p}'s commission is restored.`, "ok"); await loadReport();
     })));
+    on("#stk-r-goreview", "click", () => { R.view = "review"; R.closeMsg = null; loadQueue(); });
     on("#stk-r-close", "click", () => run(async () => {
+      R.closeMsg = { t: "info", m: "Closing…" }; draw();
       const res = await api("stickerCloseCycle", Object.assign({ month: R.month }, authBody()));
-      if (!res.ok) { setMsg(res.error, "error"); return; }
-      setMsg(`Cycle closed. Total commission ${rand(res.data.totalCommission)}.`, "ok"); await loadReport();
+      if (!res.ok) { R.closeMsg = { t: "error", m: res.error || "Could not close the cycle." }; return; }
+      R.closeMsg = { t: "ok", m: `Cycle closed and locked. Total commission ${rand(res.data.totalCommission)}.` }; await loadReport();
     }));
     on("#stk-r-reopen", "click", () => run(async () => {
       const res = await api("stickerCloseCycle", Object.assign({ month: R.month, reopen: true }, authBody()));
