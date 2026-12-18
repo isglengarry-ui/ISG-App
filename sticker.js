@@ -1567,17 +1567,23 @@
 
 
   // ======================================================================
-  // Step 4: admin Review queue + Commission report (per 23rd–22nd cycle)
+  // Step 4: admin Review queue + Commission report (per 22nd–21st cycle)
   // ======================================================================
   const R = { view: "accounts", queue: null, queueErr: "", loadingQ: false, editId: "", rejectId: "",
     month: "", report: null, reportErr: "", loadingR: false, cancelFor: "", person: "" };
   const rand = n => "R" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const firstEnd = () => { const f = String((S.settings && S.settings.firstCycleEnd) || ""); return /^\d{4}-\d{2}-\d{2}$/.test(f) ? f : ""; };
+  const nextMonth = ym => { const p = ym.split("-").map(Number); p[1] += 1; if (p[1] > 12) { p[1] = 1; p[0] += 1; } return p[0] + "-" + String(p[1]).padStart(2, "0"); };
   function cycleOf(d) { // "YYYY-MM-DD" → cycle named by the month it ends in
-    const endDay = Number((S.settings && S.settings.cycleEndDay) || 22);
+    const endDay = Number((S.settings && S.settings.cycleEndDay) || 21);
+    const fe = firstEnd();
+    if (fe && d <= fe) return fe.slice(0, 7);
     const p = d.split("-").map(Number);
     let y = p[0], m = p[1];
     if (p[2] > endDay) { m += 1; if (m > 12) { m = 1; y += 1; } }
-    return y + "-" + String(m).padStart(2, "0");
+    let c = y + "-" + String(m).padStart(2, "0");
+    if (fe && c <= fe.slice(0, 7)) c = nextMonth(fe.slice(0, 7));
+    return c;
   }
   const todayStr = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   function cycleList() {
@@ -1592,10 +1598,13 @@
     return out.reverse();
   }
   function cycleLabel(c) {
-    const endDay = Number((S.settings && S.settings.cycleEndDay) || 22);
+    const endDay = Number((S.settings && S.settings.cycleEndDay) || 21);
     const [y, m] = c.split("-").map(Number);
     const mon = i => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(i + 12) % 12];
     let start = `${endDay + 1} ${mon(m - 2)}`;
+    const fe = firstEnd();
+    if (fe && c === fe.slice(0, 7)) { const fp = fe.split("-").map(Number); const sd = String((S.settings && S.settings.schemeStart) || "").split("-").map(Number); const sDay = sd[0] === fp[0] && sd[1] === fp[1] ? sd[2] : 1; return `${sDay} ${mon(fp[1] - 1)} – ${fp[2]} ${mon(fp[1] - 1)} ${fp[0]}`; }
+    if (fe && c === nextMonth(fe.slice(0, 7))) { const fp = fe.split("-").map(Number); start = `${fp[2] + 1} ${mon(fp[1] - 1)}`; }
     const ss = String((S.settings && S.settings.schemeStart) || "");
     if (ss && cycleOf(ss) === c) { const sp = ss.split("-").map(Number); start = `${sp[2]} ${mon(sp[1] - 1)}`; }
     return `${start} – ${endDay} ${mon(m - 1)} ${y}`;
@@ -1860,7 +1869,7 @@
     if (!M.month) M.month = cycles[0];
     const d = M.data;
     let h = `<section class="panel stk-card"><div class="stk-head-row"><div><h4>My commission</h4>
-      <div class="stk-sub">${esc(me())} · cycles run from the 23rd to the 22nd and are paid with that month's salary</div></div>
+      <div class="stk-sub">${esc(me())} · cycles run from the ${Number((S.settings && S.settings.cycleEndDay) || 21) + 1}nd to the ${Number((S.settings && S.settings.cycleEndDay) || 21)}st and are paid with that month's salary</div></div>
       <div class="stk-row"><select id="stk-m-month">${cycles.map(c => `<option value="${c}"${c === M.month ? " selected" : ""}>${esc(cycleLabel(c))}${c === cycleOf(todayStr()) ? " (current)" : ""}</option>`).join("")}</select>
       <button type="button" class="stk-btn-light" id="stk-m-refresh">↻</button></div></div>`;
     if (M.loading && !d) return h + `<p class="stk-sub">Loading…</p></section>`;
