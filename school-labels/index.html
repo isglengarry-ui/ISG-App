@@ -495,7 +495,7 @@ ol.steps{margin:6px 0 0;padding-left:20px} ol.steps li{margin:4px 0}
   function nameVariants(name) {
     const w = name.trim().split(/\s+/);
     if (w.length < 2) return [name];
-    return [name, w[0] + ' ' + w.slice(1).join('')[0].toUpperCase() + '.', w[0]];
+    return [name, w[0] + ' ' + w.slice(1).join('')[0].toUpperCase() + '.'];  // never drop the surname initial
   }
 
   function labelText(L, child) {
