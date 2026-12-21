@@ -1360,6 +1360,132 @@
       return origPill.apply(this, arguments);
     };
   }
+
+  // ======================================================================
+  // Mimaki Queue: split each media group into "Print & cut now" and
+  // "Print now, cut after 12 h" (full-coverage dark/medium ink needs to
+  // outgas before cutting). Worked out from the artwork; can be overridden.
+  // ======================================================================
+  const INK_KEY = "isg_ink_v1";
+  const INK = { cache: {}, busy: false, queued: {} };
+  try { INK.cache = JSON.parse(localStorage.getItem(INK_KEY) || "{}") || {}; } catch (_e) { INK.cache = {}; }
+  const saveInk = () => { try { localStorage.setItem(INK_KEY, JSON.stringify(INK.cache)); } catch (_e) { /* ignore */ } };
+  const driveIds = link => splitLinks(link).map(u => { const m = u.match(/\/d\/([A-Za-z0-9_-]{20,})/) || u.match(/[?&]id=([A-Za-z0-9_-]{20,})/); return m ? m[1] : ""; }).filter(Boolean);
+  // Ink load of the artwork: average ink (0 = white, 1 = black) over the artwork area with white margins trimmed.
+  function inkOfCanvas(c) {
+    const w = c.width, h = c.height, d = c.getContext("2d").getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+    if (x1 < 0) return { ink: 0, cov: 0 };
+    let sum = 0, inked = 0, n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = (y * w + x) * 4, lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      sum += 1 - lum; if (lum < 0.9) inked++; n++;
+    }
+    return { ink: Math.round(sum / n * 100) / 100, cov: Math.round(inked / n * 100) / 100 };
+  }
+  const isHeavy = r => r && (r.ink >= 0.35 || (r.cov >= 0.6 && r.ink >= 0.25));
+  async function inkFromThumb(b64, mime) {
+    const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const img = await createImageBitmap(new Blob([u], { type: mime || "image/png" }));
+    const sc = Math.min(1, 200 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(img.width * sc)); c.height = Math.max(1, Math.round(img.height * sc));
+    const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return inkOfCanvas(c);
+  }
+  async function fetchInk() {
+    if (INK.busy) return;
+    const ids = Object.keys(INK.queued).filter(id => !INK.cache[id]).slice(0, 6);
+    if (!ids.length) return;
+    INK.busy = true;
+    try {
+      const res = await api("stickerArtThumbs", { fileIds: ids });
+      const list = res && res.ok ? res.data || [] : [];
+      for (const id of ids) {
+        delete INK.queued[id];
+        const r = list.find(x => x.fileId === id);
+        if (!r || r.error || !r.thumb) { INK.cache[id] = { err: true, t: Date.now() }; continue; }
+        try { INK.cache[id] = Object.assign(await inkFromThumb(r.thumb, r.mime), { t: Date.now() }); } catch (_e) { INK.cache[id] = { err: true, t: Date.now() }; }
+      }
+      saveInk();
+    } finally { INK.busy = false; }
+    if (state.tab === "vinyl_queue") { try { render(); } catch (_e) { /* ignore */ } }
+    if (Object.keys(INK.queued).length) setTimeout(fetchInk, 300);
+  }
+  function cutPlan(job) {
+    const tag = typeof extractTaggedValue_ === "function" ? extractTaggedValue_(job.notes, "CUT").toUpperCase() : "";
+    if (tag === "NOW") return { k: "now", manual: true };
+    if (tag === "LATER") return { k: "later", manual: true };
+    const ids = driveIds(job.artworkLink);
+    if (!ids.length) return { k: "unknown", why: "no artwork file to check" };
+    let pending = false, heavy = false, err = false, maxInk = 0;
+    ids.forEach(id => {
+      const r = INK.cache[id];
+      if (!r || (r.err && Date.now() - r.t > 6 * 3600 * 1000)) { INK.queued[id] = true; pending = true; return; }
+      if (r.err) { err = true; return; }
+      maxInk = Math.max(maxInk, r.ink);
+      if (isHeavy(r)) heavy = true;
+    });
+    if (heavy) return { k: "later", ink: maxInk };
+    if (pending) return { k: "pending" };
+    if (err) return { k: "unknown", why: "couldn't read the artwork" };
+    return { k: "now", ink: maxInk };
+  }
+  const PLAN_HEAD = {
+    now: ["Print &amp; cut now", "#e8f5e9"],
+    later: ["Print now, cut after 12 hours (heavy ink, needs to outgas)", "#fff3e0"],
+    pending: ["Checking artwork…", "#f3f4f6"],
+    unknown: ["Not sure: open the artwork and choose", "#fdecea"],
+  };
+  function splitQueue(wrap) {
+    wrap.querySelectorAll("table.vinyl-queue-table").forEach(table => {
+      const head = table.previousElementSibling;
+      if (head && /^Canvas/i.test(head.textContent || "")) return;
+      const tbody = table.tBodies[0]; if (!tbody) return;
+      const rows = Array.from(tbody.rows);
+      const groups = { now: [], later: [], pending: [], unknown: [] };
+      rows.forEach(tr => {
+        const btn = tr.querySelector(".vq-open-job"); if (!btn) return;
+        const job = (state.jobs || []).find(j => j.jobNo === btn.textContent.trim()); if (!job) return;
+        const p = cutPlan(job);
+        const cell = tr.cells[6];
+        if (cell) {
+          const sel = document.createElement("select");
+          sel.className = "stk-cutsel"; sel.dataset.job = job.jobNo;
+          sel.innerHTML = `<option value="">Auto${p.manual ? "" : p.k === "later" ? " (wait 12 h)" : p.k === "now" ? " (cut now)" : ""}</option><option value="NOW"${p.manual && p.k === "now" ? " selected" : ""}>Cut now</option><option value="LATER"${p.manual && p.k === "later" ? " selected" : ""}>Wait 12 h</option>`;
+          sel.title = p.ink !== undefined ? `Ink coverage about ${Math.round(p.ink * 100)}%` : (p.why || "");
+          const d = document.createElement("div"); d.style.marginTop = "4px"; d.appendChild(sel); cell.appendChild(d);
+        }
+        groups[p.k].push(tr);
+      });
+      tbody.innerHTML = "";
+      ["now", "later", "pending", "unknown"].forEach(k => {
+        if (!groups[k].length) return;
+        const h = document.createElement("tr");
+        h.className = "stk-cut-head";
+        h.innerHTML = `<td colspan="${table.tHead ? table.tHead.rows[0].cells.length : 11}" style="background:${PLAN_HEAD[k][1]}">${PLAN_HEAD[k][0]} (${groups[k].length})</td>`;
+        tbody.appendChild(h);
+        groups[k].forEach(tr => tbody.appendChild(tr));
+      });
+    });
+    if (Object.keys(INK.queued).length) setTimeout(fetchInk, 50);
+  }
+  document.addEventListener("change", async e => {
+    const sel = e.target && e.target.classList && e.target.classList.contains("stk-cutsel") ? e.target : null;
+    if (!sel) return;
+    const job = (state.jobs || []).find(j => j.jobNo === sel.dataset.job); if (!job) return;
+    sel.disabled = true;
+    await saveJobChanges(job.jobNo, { notes: upsertTaggedValue_(job.notes || "", "CUT", sel.value) }, { keepTab: true, quiet: true });
+    try { render(); } catch (_e) { /* ignore */ }
+  });
+  if (typeof renderVinylQueue === "function") {
+    const origVQ = renderVinylQueue;
+    window.renderVinylQueue = function () {
+      const w = origVQ.apply(this, arguments);
+      try { splitQueue(w); } catch (_e) { /* queue still shows unsplit */ }
+      return w;
+    };
+  }
   const CREATE_TIMEOUT_MS = 60000;
   function createTimeout(opts, p) {
     if (!(opts && typeof opts.body === "string" && opts.body.indexOf('"createJob"') !== -1)) return p;
@@ -2056,6 +2182,8 @@
   .stk-ev-pair figure{margin:0;text-align:center;font-size:11px;color:var(--muted)}
   .stk-ev-img{width:84px;height:84px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff;display:inline-flex;align-items:center;justify-content:center}
   .stk-ev-vs{font-size:12px;font-weight:700;color:#334;white-space:nowrap;min-width:84px;text-align:center}
+  .stk-cut-head td{font-weight:700;font-size:13px;padding:6px 10px!important}
+  .stk-cutsel{font-size:12px;padding:2px 4px}
   .stk-art-btns{display:inline-flex;flex-wrap:wrap;gap:6px}
   .stk-modal .stk-history pre{white-space:pre-wrap;font-size:12px;background:var(--surface-soft);padding:8px;border-radius:8px}
   `;
