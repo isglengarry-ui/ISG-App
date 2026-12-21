@@ -500,7 +500,7 @@ ol.steps{margin:6px 0 0;padding-left:20px} ol.steps li{margin:4px 0}
 
   function labelText(L, child) {
     const name = (child.name || '').trim();
-    if (L.firstNameOnly && child.shortFirst !== false && !child.surnameAll) return [name.split(/\s+/)[0]];
+    if (L.firstNameOnly && child.shortFirst !== false && !child.surnameAll) { const w = name.split(/\s+/); return [w.length > 1 ? w[0] + ' ' + w.slice(1).join('')[0].toUpperCase() + '.' : w[0]]; }
     if (L.lines === 2 && child.line2) return [name, child.line2.trim()];
     return [name];
   }
