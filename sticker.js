@@ -748,6 +748,14 @@
   }
 
   // ---------------------------------------------------------------- lines
+  function sameDesign(a, b) {
+    if (!a || !b || a.state !== "done" || b.state !== "done") return false;
+    if (a.sha && a.sha === b.sha) return true;
+    if (!a.vhash || !b.vhash || a.vhash.length !== b.vhash.length) return false;
+    let d = 0;
+    for (let i = 0; i < a.vhash.length; i++) { let x = parseInt(a.vhash[i], 16) ^ parseInt(b.vhash[i], 16); while (x) { d += x & 1; x >>= 1; } }
+    return d <= 5;
+  }
   function plannedLines() {
     const cred = creditedTo(), prod = intakeProduct(), out = [];
     if (isAlwaysNew(prod)) {
@@ -755,9 +763,17 @@
       out.push({ key: "__single", name: prod, amount: a.amount || "", listPrice: a.listPrice || "", type: "New", credited: cred, note: prod + " always count as New" });
       return out;
     }
+    // Same design in more than one file (e.g. two sizes) → one line, one amount.
+    const groups = [];
     intakeFiles().forEach(f => {
-      const k = fileKey(f), fp = FP[k], v = I.check && I.check.files ? I.check.files[k] : null, a = I.amt[k] || {};
-      out.push({ key: k, name: f.name, fp: fp, verdict: v, type: v ? v.type : "", amount: a.amount || "", listPrice: a.listPrice || "", credited: cred });
+      const k = fileKey(f), fp = FP[k];
+      const g = fp && fp.state === "done" ? groups.find(x => sameDesign(x.fp, fp)) : null;
+      if (g) g.names.push(f.name); else groups.push({ key: k, fp: fp, names: [f.name] });
+    });
+    groups.forEach(g => {
+      const k = g.key, v = I.check && I.check.files ? I.check.files[k] : null, a = I.amt[k] || {};
+      out.push({ key: k, name: g.names.join(" + "), fp: g.fp, verdict: v, type: v ? v.type : "", amount: a.amount || "", listPrice: a.listPrice || "", credited: cred,
+        sizes: g.names.length });
     });
     I.extra.forEach((x, i) => out.push({ key: "x" + i, extra: i, name: x.name, amount: x.amount, listPrice: x.listPrice, type: "New", credited: cred,
       note: "No artwork attached — the admin will check it" }));
@@ -805,7 +821,7 @@
       lines.forEach(l => {
         const nameCell = l.extra !== undefined
           ? `<input class="stk-i-xname" data-i="${l.extra}" value="${esc(l.name)}" placeholder="Design name (e.g. Shop sign A1)">`
-          : `<div class="stk-i-file">${l.key === "__single" ? "" : thumbImg(l.fp && l.fp.thumb)}<span class="stk-wrap">${esc(l.name)}</span></div>`;
+          : `<div class="stk-i-file">${l.key === "__single" ? "" : thumbImg(l.fp && l.fp.thumb)}<span class="stk-wrap">${esc(l.name)}${l.sizes > 1 ? `<div class="stk-sub">Same design in ${l.sizes} files (sizes). Enter the total for all of them.</div>` : ""}</span></div>`;
         h += `<tr><td>${nameCell}</td><td>${statusHtml(l)}</td>
           <td><input class="stk-i-amt" data-k="${esc(l.key)}" type="number" min="0" step="0.01" value="${esc(l.amount)}" placeholder="R"></td>
           <td><input class="stk-i-list" data-k="${esc(l.key)}" type="number" min="0" step="0.01" value="${esc(l.listPrice)}" placeholder="R"></td>
@@ -1760,7 +1776,19 @@
 
   // ---------------------------------------------------------------- review
   const FLAG_TEXT = { possible: "⚠ Possibly printed before", "no-artwork": "⚠ No artwork was checked", "late-match": "⚠ Artwork added later matches an old job", "customer-before": "ℹ Customer ordered before", "late-checked": "Artwork added later — no match" };
-  const needsLook = l => !!l.discount || /Check:\s*(possible|no-artwork|late-match)/.test(String(l.notes || ""));
+  // Amount warnings per job: lines adding up to more than the job value, or the same amount on more than one line.
+  function amountWarn(l) {
+    const all = (R.queue || []).filter(x => x.jobNo === l.jobNo);
+    if (all.length < 2) return "";
+    const sum = all.reduce((t, x) => t + (Number(x.amount) || 0), 0);
+    const job = ((typeof state !== "undefined" && state && state.jobs) || []).find(j => j.jobNo === l.jobNo);
+    const jv = job ? Number(job.jobValue) || 0 : 0;
+    if (jv > 0 && sum > jv + 0.5) return `This job has ${all.length} lines adding up to ${rand(sum)}, but the job value is ${rand(jv)}. Check the amounts before approving.`;
+    const same = all.filter(x => Math.abs((Number(x.amount) || 0) - (Number(l.amount) || 0)) < 0.01).length;
+    if (same > 1) return `This job has ${same} lines of ${rand(l.amount)} each. Check the total wasn't entered on every line. Use Edit to fix the amount.`;
+    return "";
+  }
+  const needsLook = l => !!l.discount || !!amountWarn(l) || /Check:\s*(possible|no-artwork|late-match)/.test(String(l.notes || ""));
   function checkFlag(l) {
     const m = /Check:\s*([a-z-]+)/.exec(String(l.notes || ""));
     const why = String(l.reviewNote || "").split(" | ").filter(x => x && !/^Discount below/.test(x)).join(" · ");
@@ -1794,7 +1822,7 @@
         <td class="stk-wrap"><strong>${esc(l.customer)}</strong><div class="stk-sub">${esc(lineProduct(l))} · ${esc(l.design)}</div>${artEvidence(l)}</td>
         <td><span class="stk-pill ${l.type === "New" ? "stk-pill-new" : "stk-pill-re"}">${esc(l.type)}</span>${checkFlag(l)}</td>
         <td class="stk-strong">${esc(l.credited)}</td>
-        <td class="stk-nowrap">${rand(l.amount)}${l.discount ? `<div class="stk-disc">Discounted from ${rand(l.listPrice)} (−${rand(l.listPrice - l.amount)})</div>` : ""}${l.reprint ? `<div class="stk-sub">Reprint −${rand(l.reprint)}</div>` : ""}</td>
+        <td class="stk-nowrap">${rand(l.amount)}${amountWarn(l) ? `<div class="stk-flag" style="white-space:normal;max-width:220px">⚠ ${esc(amountWarn(l))}</div>` : ""}${l.discount ? `<div class="stk-disc">Discounted from ${rand(l.listPrice)} (−${rand(l.listPrice - l.amount)})</div>` : ""}${l.reprint ? `<div class="stk-sub">Reprint −${rand(l.reprint)}</div>` : ""}</td>
         <td>${l.paid ? `<span class="stk-pill stk-pill-active">Paid</span><div class="stk-sub">${esc(l.salesRef || "")}</div>` : `<span class="stk-pill stk-pill-lapsed">Not yet</span><div class="stk-sub">${esc(l.jobStatus || "")}</div>`}</td>
         <td class="stk-nowrap">${editing || rejecting ? "" : `<button type="button" class="btn-primary stk-q-ok" data-id="${esc(l.id)}">Approve</button>
           <button type="button" class="stk-btn-light stk-q-edit" data-id="${esc(l.id)}">Edit</button>
