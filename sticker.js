@@ -2225,3 +2225,17 @@
   }, 0));
   window.ISG_STICKER = { state: S, reload: () => loadSettings().then(loadAccounts) };
 })();
+
+;(function () {
+  // Francois in the Job Intake and Job Detail staff dropdowns (app.js lists staff there by hand).
+  function addFrancois() {
+    ["ji-staff", "jd-staff"].forEach(function (id) {
+      var s = document.getElementById(id);
+      if (!s || Array.prototype.some.call(s.options, function (o) { return o.value === "Francois"; })) return;
+      var after = Array.prototype.find.call(s.options, function (o) { return o.value === "Faith"; });
+      s.insertBefore(new Option("Francois", "Francois"), after ? after.nextSibling : null);
+    });
+  }
+  try { new MutationObserver(function () { try { addFrancois(); } catch (_e) {} }).observe(document.documentElement, { childList: true, subtree: true }); } catch (_e) {}
+  try { addFrancois(); } catch (_e) {}
+})();
